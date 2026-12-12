@@ -1,0 +1,1706 @@
+(function () {
+  const I18N = window.BLANKO_I18N;
+
+  function initialPath() {
+    const p = window.location.pathname || "/";
+    if (p === "/srcdoc" || p.endsWith(".html")) return "/";
+    return p + (window.location.search || "");
+  }
+
+  const state = {
+    currentPath: initialPath(),
+    lang: localStorage.getItem("blanko_lang") || "ru",
+    cart: loadCart(),
+    storefront: null,
+    mobileMenuOpen: false,
+    adminUser: null,
+    adminTab: "dashboard",
+    adminData: {
+      dashboard: null,
+      products: [],
+      categories: [],
+      orders: [],
+      settings: null,
+    },
+    editingProductId: null,
+    editingCategoryId: null,
+  };
+
+  function loadCart() {
+    try {
+      const raw = localStorage.getItem("blanko_cart");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveCart() {
+    localStorage.setItem("blanko_cart", JSON.stringify(state.cart));
+    updateCartBadge();
+  }
+
+  function t(key) {
+    return (I18N[state.lang] && I18N[state.lang][key]) || I18N.en[key] || key;
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return "";
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function fmtKZT(n) {
+    const num = Math.round(Number(n) || 0);
+    return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " KZT";
+  }
+
+  function fmtUSD(n) {
+    const num = Number(n) || 0;
+    return "≈ $" + num.toFixed(2) + " USD";
+  }
+
+  function toast(msg, isError = false) {
+    const root = document.getElementById("toast-root");
+    const el = document.createElement("div");
+    el.className = "toast" + (isError ? " error" : "");
+    el.textContent = msg;
+    root.appendChild(el);
+    setTimeout(() => {
+      el.remove();
+    }, 3200);
+  }
+
+  async function api(url, opts = {}) {
+    const res = await fetch(url, {
+      credentials: "same-origin",
+      headers: opts.body instanceof FormData ? {} : { "Content-Type": "application/json", ...(opts.headers || {}) },
+      ...opts,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  function getLoc() {
+    return new URL(state.currentPath || "/", "http://localhost");
+  }
+
+  function navigate(path) {
+    if (state.currentPath === path) {
+      renderRoute();
+      return;
+    }
+    state.currentPath = path;
+    try {
+      window.history.pushState({}, "", path);
+    } catch {}
+    state.mobileMenuOpen = false;
+    window.scrollTo({ top: 0, behavior: "instant" });
+    renderRoute();
+  }
+
+  function setLang(lang) {
+    state.lang = ["ru", "kz", "en"].includes(lang) ? lang : "ru";
+    localStorage.setItem("blanko_lang", state.lang);
+    document.documentElement.lang = state.lang;
+    renderRoute();
+  }
+
+  function cartCount() {
+    return state.cart.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
+  }
+
+  function updateCartBadge() {
+    const el = document.getElementById("header-cart-count");
+    if (el) el.textContent = String(cartCount());
+  }
+
+  function addToCart(product, qty = 1, selectedSize = "") {
+    if (!product.allow_purchase || product.is_sold_out) {
+      toast(t("badge_unavailable"), true);
+      return;
+    }
+    const sz = selectedSize || ((product.sizes_list && product.sizes_list[0]) || "");
+    const existing = state.cart.find((c) => c.product_id === product.id && (c.selected_size || "") === sz);
+    if (existing) {
+      existing.quantity = Math.min(99, existing.quantity + qty);
+    } else {
+      state.cart.push({ product_id: product.id, quantity: Math.max(1, Math.min(99, qty)), selected_size: sz });
+    }
+    saveCart();
+    toast(t("pdp_added"));
+  }
+
+  function renderHeader() {
+    const s = (state.storefront && state.storefront.settings) || {};
+    const path = getLoc().pathname;
+    const promoActive = s.promo_banner_active === "1";
+    const promoText = state.lang === "kz" ? (s.promo_banner_kz || s.promo_banner_ru) : state.lang === "en" ? s.promo_banner_en : s.promo_banner_ru;
+
+    const igHandle = (s.instagram_username || "blankoclubkz").replace(/^@/, "");
+return `
+      ${promoActive && promoText ? `<div class="promo-bar">${esc(promoText)}</div>` : ""}
+      <div class="top-utility-bar">
+        <div class="container top-utility-inner">
+          <div class="lang-switch" role="group" aria-label="Language switcher">
+            <button type="button" class="lang-btn ${state.lang === "ru" ? "active" : ""}" data-lang="ru">RU</button>
+            <button type="button" class="lang-btn ${state.lang === "kz" ? "active" : ""}" data-lang="kz">KZ</button>
+            <button type="button" class="lang-btn ${state.lang === "en" ? "active" : ""}" data-lang="en">EN</button>
+          </div>
+          <span>ALMATY · @${esc(igHandle)}</span>
+        </div>
+      </div>
+      <header class="site-header">
+        <div class="container header-inner">
+          <a href="/" data-nav="/" class="brand-logo">${esc(s.store_name || "BLANKO®")}</a>
+          <nav class="nav-links" aria-label="Main navigation">
+            <a href="/" data-nav="/" class="nav-link ${path === "/" ? "active" : ""}">${t("nav_home")}</a>
+            <a href="/shop" data-nav="/shop" class="nav-link ${path.startsWith("/shop") ? "active" : ""}">${t("nav_shop")}</a>
+            <a href="/contact" data-nav="/contact" class="nav-link ${path === "/contact" ? "active" : ""}">${t("nav_contact")}</a>
+            <a href="/privacy" data-nav="/privacy" class="nav-link ${path === "/privacy" ? "active" : ""}">${t("nav_privacy")}</a>
+            
+          </nav>
+          <div class="header-actions">
+            <a href="/cart" data-nav="/cart" class="cart-btn">
+              <span>${t("nav_cart")}</span>
+              <span>(<span id="header-cart-count">${cartCount()}</span>)</span>
+            </a>
+            <button type="button" class="mobile-menu-btn" id="mobile-menu-toggle">${t("nav_menu")}</button>
+          </div>
+        </div>
+        <div class="mobile-drawer ${state.mobileMenuOpen ? "open" : ""}" id="mobile-drawer">
+          <a href="/" data-nav="/" class="nav-link">${t("nav_home")}</a>
+          <a href="/shop" data-nav="/shop" class="nav-link">${t("nav_shop")}</a>
+          <a href="/contact" data-nav="/contact" class="nav-link">${t("nav_contact")}</a>
+          <a href="/privacy" data-nav="/privacy" class="nav-link">${t("nav_privacy")}</a>
+          
+        </div>
+      </header>
+    `;
+  }
+
+  function renderFooter() {
+    const s = (state.storefront && state.storefront.settings) || {};
+    const ig = (s.instagram_username || "blankoclubkz").replace(/^@/, "");
+    return `
+      <footer class="site-footer">
+        <div class="container">
+          <div class="footer-grid">
+            <div>
+              <div class="brand-logo" style="margin-bottom:14px">${esc(s.store_name || "BLANKO®")}</div>
+              <p style="color:var(--text-sec);font-size:13px;max-width:340px">${t("footer_tagline")}</p>
+              <p style="color:var(--text-sec);font-size:12px;margin-top:12px">${esc(state.lang === "ru" ? s.contact_address_ru : s.contact_address_en)}</p>
+            </div>
+            <div>
+              <div class="footer-heading">${t("footer_nav")}</div>
+              <div class="footer-list">
+                <a href="/" data-nav="/">${t("nav_home")}</a>
+                <a href="/shop" data-nav="/shop">${t("nav_shop")}</a>
+                <a href="/cart" data-nav="/cart">${t("nav_cart")}</a>
+              </div>
+            </div>
+            <div>
+              <div class="footer-heading">${t("footer_info")}</div>
+              <div class="footer-list">
+                <a href="/contact" data-nav="/contact">${t("nav_contact")}</a>
+                <a href="/privacy" data-nav="/privacy">${t("nav_privacy")}</a>
+                
+              </div>
+            </div>
+            <div>
+              <div class="footer-heading">${t("footer_social")}</div>
+              <div class="footer-list">
+                <a href="https://instagram.com/${esc(ig)}" target="_blank" rel="noopener noreferrer">Instagram @${esc(ig)}</a>
+                <span style="color:var(--text-sec)">${esc(s.contact_email || "concierge@blankoclubkz.com")}</span>
+                <span style="color:var(--text-sec)">blankoclubkz.com</span>
+              </div>
+            </div>
+          </div>
+          <div class="footer-bottom">
+            <span>© 2026 BLANKO® (BLANKO CLUB KZ). ${t("footer_rights")}</span>
+            <span>${t("approx_usd_note")}</span>
+          </div>
+        </div>
+      </footer>
+    `;
+  }
+
+  function renderProductCard(p) {
+    const name = state.lang === "ru" ? p.name_ru : p.name_en;
+    const img = (p.images && p.images[0]) || "/uploads/hero-editorial.jpg";
+    const canBuy = p.allow_purchase && !p.is_sold_out;
+    return `
+      <div class="product-card">
+        <a href="/product/${esc(p.slug)}" data-nav="/product/${esc(p.slug)}" class="product-media" style="display:block">
+          <img src="${esc(img)}" alt="${esc(name)}" loading="lazy" />
+          ${p.is_sold_out ? `<div class="soldout-overlay"><span>SOLD OUT</span></div>` : ""}
+          <div class="badge-row">
+            ${!p.is_sold_out && p.is_preorder ? `<span class="badge badge-solid">${t("badge_preorder")}</span>` : ""}
+            ${!p.is_sold_out && !p.is_preorder && !p.allow_purchase ? `<span class="badge">${t("badge_unavailable")}</span>` : ""}
+          </div>
+        </a>
+        <div class="product-info">
+          <div class="product-artist">${esc(p.artist || "BLANKO®")}</div>
+          <a href="/product/${esc(p.slug)}" data-nav="/product/${esc(p.slug)}" class="product-name">${esc(name)}</a>
+          <div class="product-price-row">
+            <span class="price-kzt">${fmtKZT(p.price_kzt)}</span>
+            <span class="price-usd">${fmtUSD(p.price_usd_approx)}</span>
+          </div>
+          <div style="margin-top:12px;display:flex;gap:8px">
+            <button type="button" class="btn ${p.is_sold_out ? "btn-outline" : "btn-primary"} btn-sm quick-add-btn" data-pid="${p.id}" style="flex:1" ${canBuy ? "" : "disabled"}>
+              ${p.is_sold_out ? t("badge_sold_out") : t("pdp_add_to_cart")}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+
+  function ensureAudioPlayer() {
+    const s = (state.storefront && state.storefront.settings) || {};
+    if (s.bg_music_enabled === "0" || !s.bg_music_url) return "";
+    if (!window.__blankoAudio) {
+      window.__blankoAudio = new Audio();
+      window.__blankoAudio.loop = true;
+      window.__blankoAudio.volume = 0.55;
+      window.__blankoAudioPlaying = false;
+    }
+    if (window.__blankoAudioSrc !== s.bg_music_url) {
+      window.__blankoAudioSrc = s.bg_music_url;
+      window.__blankoAudio.src = s.bg_music_url;
+    }
+    const playing = !!window.__blankoAudioPlaying;
+    return `
+      <div class="music-player" id="blanko-music-player">
+        <button type="button" class="music-toggle-btn ${playing ? "playing" : ""}" id="music-toggle-btn" aria-label="Toggle music">
+          ${playing ? "❚❚" : "▶"}
+        </button>
+        <span class="music-title">${esc(s.bg_music_title || "BLANKO® SOUND")}</span>
+      </div>
+    `;
+  }
+
+  function renderShell(mainHtml) {
+    document.getElementById("app").innerHTML = `
+      ${renderHeader()}
+      <main>${mainHtml}</main>
+      ${renderFooter()}
+      ${ensureAudioPlayer()}
+    `;
+    bindGlobalEvents();
+  }
+
+  function bindGlobalEvents() {
+    if (window.__blankoGlobalBound) return;
+    let logoClicks = 0;
+    let logoTimer = null;
+    document.addEventListener("keydown", (e) => {
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        navigate("/admin");
+      }
+    });
+
+    window.__blankoGlobalBound = true;
+    document.addEventListener("click", (e) => {
+      if (e.target.closest(".brand-logo")) {
+        logoClicks += 1;
+        clearTimeout(logoTimer);
+        logoTimer = setTimeout(() => { logoClicks = 0; }, 1600);
+        if (logoClicks >= 5) {
+          e.preventDefault();
+          logoClicks = 0;
+          navigate("/admin");
+          return;
+        }
+      }
+      const navEl = e.target.closest("[data-nav]");
+      if (navEl && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        navigate(navEl.getAttribute("data-nav"));
+        return;
+      }
+      const langBtn = e.target.closest("[data-lang]");
+      if (langBtn) {
+        setLang(langBtn.getAttribute("data-lang"));
+        return;
+      }
+      if (e.target.closest("#music-toggle-btn")) {
+        const audio = window.__blankoAudio;
+        const btn = document.getElementById("music-toggle-btn");
+        if (audio) {
+          if (audio.paused) {
+            audio.play().then(() => {
+              window.__blankoAudioPlaying = true;
+              if (btn) { btn.classList.add("playing"); btn.textContent = "❚❚"; }
+            }).catch(() => toast("Click again to play audio", true));
+          } else {
+            audio.pause();
+            window.__blankoAudioPlaying = false;
+            if (btn) { btn.classList.remove("playing"); btn.textContent = "▶"; }
+          }
+        }
+        return;
+      }
+      if (e.target.closest("#mobile-menu-toggle")) {
+        state.mobileMenuOpen = !state.mobileMenuOpen;
+        const dr = document.getElementById("mobile-drawer");
+        if (dr) dr.classList.toggle("open", state.mobileMenuOpen);
+        return;
+      }
+      const addBtn = e.target.closest(".quick-add-btn");
+      if (addBtn) {
+        const pid = Number(addBtn.getAttribute("data-pid"));
+        const allProds = [
+          ...((state.storefront && state.storefront.featured_products) || []),
+          ...((state.storefront && state.storefront.latest_drops) || []),
+        ];
+        const prod = allProds.find((x) => x.id === pid);
+        if (prod) {
+          addToCart(prod, 1);
+        } else {
+          api("/api/products").then((res) => {
+            const p = (res.products || []).find((x) => x.id === pid);
+            if (p) addToCart(p, 1);
+          });
+        }
+      }
+    });
+  }
+
+  // 1. HOME PAGE
+  async function renderHome() {
+    const sf = state.storefront;
+    const s = sf.settings;
+    const headline = state.lang === "ru" ? s.hero_headline_ru : s.hero_headline_en;
+    const subheadline = state.lang === "ru" ? s.hero_subheadline_ru : s.hero_subheadline_en;
+    const about = state.lang === "ru" ? s.homepage_about_ru : s.homepage_about_en;
+    const ig = (s.instagram_username || "blankoclubkz").replace(/^@/, "");
+    const artists = sf.artists && sf.artists.length ? sf.artists : ["Drake", "Travis Scott", "Kanye West", "The Weeknd"];
+
+    renderShell(`
+      <section class="hero">
+        <img class="hero-bg" src="${esc(s.hero_image_url || "/uploads/hero-editorial.jpg")}" alt="BLANKO® Editorial" />
+        <div class="hero-overlay"></div>
+        <div class="container hero-content">
+          <div class="hero-kicker">BLANKO CLUB KZ · ALMATY</div>
+          <h1 class="hero-title">${esc(headline)}</h1>
+          <p class="hero-subtitle">${esc(subheadline)}</p>
+          <div style="display:flex;gap:14px;flex-wrap:wrap">
+            <a href="/shop" data-nav="/shop" class="btn btn-primary">${t("explore_shop")}</a>
+            <a href="https://instagram.com/${esc(ig)}" target="_blank" rel="noopener noreferrer" class="btn btn-outline">@${esc(ig)}</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="container">
+          <div class="section-header">
+            <div>
+              <div class="section-label">${t("featured_label")}</div>
+              <h2 class="section-title">${t("featured_title")}</h2>
+            </div>
+            <a href="/shop" data-nav="/shop" class="btn btn-outline btn-sm">${t("view_all")}</a>
+          </div>
+          <div class="product-grid">
+            ${sf.featured_products.map(renderProductCard).join("")}
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="container">
+          <div class="section-header">
+            <div>
+              <div class="section-label">${t("artists_label")}</div>
+              <h2 class="section-title">${t("artists_title")}</h2>
+            </div>
+          </div>
+          <div class="artist-grid">
+            ${artists.slice(0, 4).map((artist) => `
+              <a href="/shop?artist=${encodeURIComponent(artist)}" data-nav="/shop?artist=${encodeURIComponent(artist)}" class="artist-cell">
+                <span class="artist-cell-sub">COLLECTION</span>
+                <span class="artist-cell-title">${esc(artist)}</span>
+              </a>
+            `).join("")}
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="container">
+          <div class="section-header">
+            <div>
+              <div class="section-label">${t("latest_label")}</div>
+              <h2 class="section-title">${t("latest_title")}</h2>
+            </div>
+            <a href="/shop" data-nav="/shop" class="btn btn-outline btn-sm">${t("view_all")}</a>
+          </div>
+          <div class="product-grid">
+            ${sf.latest_drops.map(renderProductCard).join("")}
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="container" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:40px;align-items:center">
+          <div>
+            <div class="section-label">${t("contact_label")}</div>
+            <h2 class="section-title" style="margin-bottom:18px">${t("contact_title")}</h2>
+            <p style="color:var(--text-sec);max-width:520px">${esc(about)}</p>
+          </div>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;justify-content:flex-start">
+            <a href="https://instagram.com/${esc(ig)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary">${t("open_instagram")}</a>
+            <a href="/contact" data-nav="/contact" class="btn btn-outline">${t("nav_contact")}</a>
+          </div>
+        </div>
+      </section>
+    `);
+  }
+
+  // 2. SHOP PAGE
+  async function renderShop() {
+    const sf = state.storefront;
+    const params = getLoc().searchParams;
+    const current = {
+      q: params.get("q") || "",
+      category: params.get("category") || "all",
+      artist: params.get("artist") || "all",
+      sort: params.get("sort") || "newest",
+      preorder: params.get("preorder") || "",
+    };
+
+    const query = new URLSearchParams();
+    if (current.q) query.set("q", current.q);
+    if (current.category !== "all") query.set("category", current.category);
+    if (current.artist !== "all") query.set("artist", current.artist);
+    if (current.sort) query.set("sort", current.sort);
+    if (current.preorder === "1") query.set("preorder", "1");
+
+    const data = await api(`/api/products?${query.toString()}`);
+
+    renderShell(`
+      <section class="section">
+        <div class="container">
+          <div class="section-header">
+            <div>
+              <div class="section-label">${t("shop_label")}</div>
+              <h1 class="section-title">${t("shop_title")}</h1>
+            </div>
+            <div style="font-size:12px;color:var(--text-sec)">
+              1 USD ≈ ${esc(data.exchange_rate_kzt_per_usd)} KZT · ${t("approx_usd_note")}
+            </div>
+          </div>
+
+          <div class="filters-bar">
+            <input type="search" id="shop-search" class="input" placeholder="${esc(t("search_placeholder"))}" value="${esc(current.q)}" />
+            <select id="shop-category" class="select">
+              <option value="all">${t("all_categories")}</option>
+              ${sf.categories.map((c) => `
+                <option value="${esc(c.slug)}" ${current.category === c.slug ? "selected" : ""}>
+                  ${esc(state.lang === "ru" ? c.name_ru : c.name_en)}
+                </option>
+              `).join("")}
+            </select>
+            <select id="shop-artist" class="select">
+              <option value="all">${t("all_artists")}</option>
+              ${(sf.artists || []).map((a) => `
+                <option value="${esc(a)}" ${current.artist.toLowerCase() === a.toLowerCase() ? "selected" : ""}>${esc(a)}</option>
+              `).join("")}
+            </select>
+            <select id="shop-sort" class="select">
+              <option value="newest" ${current.sort === "newest" ? "selected" : ""}>${t("sort_newest")}</option>
+              <option value="price_asc" ${current.sort === "price_asc" ? "selected" : ""}>${t("sort_price_asc")}</option>
+              <option value="price_desc" ${current.sort === "price_desc" ? "selected" : ""}>${t("sort_price_desc")}</option>
+              <option value="name" ${current.sort === "name" ? "selected" : ""}>${t("sort_name")}</option>
+            </select>
+          </div>
+
+          <div style="margin-bottom:28px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-sec);cursor:pointer">
+              <input type="checkbox" id="shop-preorder" ${current.preorder === "1" ? "checked" : ""} />
+              <span>${t("only_preorder")}</span>
+            </label>
+            <span style="font-size:12px;color:var(--text-sec)">${data.products.length}</span>
+          </div>
+
+          ${data.products.length === 0 ? `
+            <div class="summary-card" style="text-align:center;padding:64px 24px">
+              <p style="color:var(--text-sec);margin-bottom:20px">${t("no_products")}</p>
+              <button type="button" class="btn btn-outline" id="reset-shop-btn">${t("reset_filters")}</button>
+            </div>
+          ` : `
+            <div class="product-grid">
+              ${data.products.map(renderProductCard).join("")}
+            </div>
+          `}
+        </div>
+      </section>
+    `);
+
+    function applyFilters() {
+      const next = new URLSearchParams();
+      const qv = document.getElementById("shop-search").value.trim();
+      const cv = document.getElementById("shop-category").value;
+      const av = document.getElementById("shop-artist").value;
+      const sv = document.getElementById("shop-sort").value;
+      const pv = document.getElementById("shop-preorder").checked;
+      if (qv) next.set("q", qv);
+      if (cv && cv !== "all") next.set("category", cv);
+      if (av && av !== "all") next.set("artist", av);
+      if (sv && sv !== "newest") next.set("sort", sv);
+      if (pv) next.set("preorder", "1");
+      const qs = next.toString();
+      navigate("/shop" + (qs ? "?" + qs : ""));
+    }
+
+    let searchTimer = null;
+    document.getElementById("shop-search").addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(applyFilters, 320);
+    });
+    document.getElementById("shop-category").addEventListener("change", applyFilters);
+    document.getElementById("shop-artist").addEventListener("change", applyFilters);
+    document.getElementById("shop-sort").addEventListener("change", applyFilters);
+    document.getElementById("shop-preorder").addEventListener("change", applyFilters);
+    const resetBtn = document.getElementById("reset-shop-btn");
+    if (resetBtn) resetBtn.addEventListener("click", () => navigate("/shop"));
+  }
+
+  // 3. PRODUCT DETAILS PAGE
+  async function renderProduct(slug) {
+    let data;
+    try {
+      data = await api(`/api/products/${encodeURIComponent(slug)}`);
+    } catch {
+      renderShell(`
+        <section class="section"><div class="container" style="text-align:center;padding:80px 0">
+          <h1 class="section-title">404</h1>
+          <p style="color:var(--text-sec);margin:16px 0 28px">${t("no_products")}</p>
+          <a href="/shop" data-nav="/shop" class="btn btn-primary">${t("back_to_shop")}</a>
+        </div></section>
+      `);
+      return;
+    }
+
+    const p = data.product;
+    const name = state.lang === "ru" ? p.name_ru : p.name_en;
+    const desc = state.lang === "ru" ? p.description_ru : p.description_en;
+    const ptype = state.lang === "ru" ? p.product_type_ru : p.product_type_en;
+    const preCond = state.lang === "ru" ? p.preorder_conditions_ru : p.preorder_conditions_en;
+    const imgs = p.images && p.images.length ? p.images : ["/uploads/hero-editorial.jpg"];
+    const canBuy = p.allow_purchase && !p.is_sold_out;
+
+    const statusBadge = p.is_sold_out
+      ? `<span class="badge" style="color:#E02424;border-color:#E02424">SOLD OUT</span>`
+      : p.is_preorder
+      ? `<span class="badge badge-solid">${t("badge_preorder")}</span>`
+      : p.allow_purchase
+      ? `<span class="badge">${t("badge_in_stock")}</span>`
+      : `<span class="badge">${t("badge_unavailable")}</span>`;
+
+    renderShell(`
+      <section class="section">
+        <div class="container">
+          <div style="margin-bottom:24px">
+            <a href="/shop" data-nav="/shop" class="nav-link">${t("back_to_shop")}</a>
+          </div>
+          <div class="pdp-grid">
+            <div class="pdp-gallery" style="position:relative">
+              ${p.is_sold_out ? `<div class="soldout-overlay"><span>SOLD OUT</span></div>` : ""}
+              <img id="pdp-main-img" class="pdp-main-img" src="${esc(imgs[0])}" alt="${esc(name)}" />
+              ${imgs.length > 1 ? `
+                <div class="pdp-thumbs">
+                  ${imgs.map((u, idx) => `<img src="${esc(u)}" class="pdp-thumb ${idx === 0 ? "active" : ""}" data-img="${esc(u)}" alt="" />`).join("")}
+                </div>
+              ` : ""}
+            </div>
+
+            <div class="pdp-panel">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+                <span class="product-artist">${esc(p.artist || "BLANKO®")}</span>
+                ${statusBadge}
+              </div>
+              <h1 class="pdp-title">${esc(name)}</h1>
+
+              <div class="pdp-price-box">
+                <div class="pdp-price-kzt">${fmtKZT(p.price_kzt)}</div>
+                <div class="pdp-price-usd">${fmtUSD(p.price_usd_approx)} · ${t("approx_usd_note")}</div>
+              </div>
+
+              <p style="color:var(--text-sec);margin-bottom:24px;line-height:1.7">${esc(desc)}</p>
+
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:24px;font-size:13px">
+                <div style="border:1px solid var(--border);padding:12px">
+                  <div class="field-label">${t("pdp_type")}</div>
+                  <div style="margin-top:4px">${esc(ptype || "—")}</div>
+                </div>
+                <div style="border:1px solid var(--border);padding:12px">
+                  <div class="field-label">${t("pdp_availability")}</div>
+                  <div style="margin-top:4px">${p.is_sold_out ? t("badge_sold_out") : p.is_preorder ? t("badge_preorder") : p.allow_purchase ? t("badge_in_stock") : t("badge_unavailable")}</div>
+                </div>
+              </div>
+
+              ${p.sizes_list && p.sizes_list.length ? `
+                <div class="field-label" style="margin-bottom:8px">${t("pdp_size")}</div>
+                <div class="size-grid" id="pdp-size-grid">
+                  ${p.sizes_list.map((sz, i) => `<button type="button" class="size-btn ${i === 0 ? "active" : ""}" data-size="${esc(sz)}">${esc(sz)}</button>`).join("")}
+                </div>
+              ` : ""}
+
+              <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+                <div class="qty-box">
+                  <button type="button" class="qty-btn" id="pdp-qty-minus">−</button>
+                  <span class="qty-val" id="pdp-qty-val">1</span>
+                  <button type="button" class="qty-btn" id="pdp-qty-plus">+</button>
+                </div>
+                <button type="button" class="btn ${p.is_sold_out ? "btn-outline" : "btn-primary"}" style="flex:1;min-width:200px" id="pdp-add-btn" ${canBuy ? "" : "disabled"}>
+                  ${p.is_sold_out ? t("badge_sold_out") : t("pdp_add_to_cart")}
+                </button>
+              </div>
+
+              ${p.is_preorder ? `
+                <div class="info-box" style="border-color:var(--text-main)">
+                  <strong>${t("pdp_preorder_title")}</strong>
+                  ${p.preorder_release_date ? `<div style="color:var(--text-main);margin-bottom:6px">${t("pdp_preorder_release")} ${esc(p.preorder_release_date)}</div>` : ""}
+                  <div>${esc(preCond || t("pdp_preorder_default"))}</div>
+                </div>
+              ` : ""}
+
+              <div class="info-box">
+                <strong>${t("pdp_delivery_title")}</strong>
+                <div>${t("pdp_delivery_body")}</div>
+              </div>
+            </div>
+          </div>
+
+          ${data.related && data.related.length ? `
+            <div style="margin-top:80px">
+              <div class="section-header">
+                <h2 class="section-title">${t("pdp_related")}</h2>
+              </div>
+              <div class="product-grid">
+                ${data.related.map(renderProductCard).join("")}
+              </div>
+            </div>
+          ` : ""}
+        </div>
+      </section>
+    `);
+
+    let qty = 1;
+    let selectedSize = (p.sizes_list && p.sizes_list[0]) || "";
+    document.querySelectorAll("#pdp-size-grid .size-btn").forEach((sb) => {
+      sb.addEventListener("click", () => {
+        selectedSize = sb.getAttribute("data-size");
+        document.querySelectorAll("#pdp-size-grid .size-btn").forEach((x) => x.classList.remove("active"));
+        sb.classList.add("active");
+      });
+    });
+    const qtyEl = document.getElementById("pdp-qty-val");
+    document.getElementById("pdp-qty-minus").addEventListener("click", () => {
+      qty = Math.max(1, qty - 1);
+      qtyEl.textContent = String(qty);
+    });
+    document.getElementById("pdp-qty-plus").addEventListener("click", () => {
+      qty = Math.min(99, qty + 1);
+      qtyEl.textContent = String(qty);
+    });
+    document.getElementById("pdp-add-btn").addEventListener("click", () => addToCart(p, qty, selectedSize));
+    document.querySelectorAll(".pdp-thumb").forEach((th) => {
+      th.addEventListener("click", () => {
+        document.getElementById("pdp-main-img").src = th.getAttribute("data-img");
+        document.querySelectorAll(".pdp-thumb").forEach((x) => x.classList.remove("active"));
+        th.classList.add("active");
+      });
+    });
+  }
+
+  // 4. CART PAGE
+  async function renderCart() {
+    if (state.cart.length === 0) {
+      renderShell(`
+        <section class="section"><div class="container">
+          <h1 class="section-title" style="margin-bottom:32px">${t("cart_title")}</h1>
+          <div class="summary-card" style="text-align:center;padding:64px 24px">
+            <p style="color:var(--text-sec);margin-bottom:24px">${t("cart_empty")}</p>
+            <a href="/shop" data-nav="/shop" class="btn btn-primary">${t("cart_continue")}</a>
+          </div>
+        </div></section>
+      `);
+      return;
+    }
+
+    const validated = await api("/api/cart/validate", {
+      method: "POST",
+      body: JSON.stringify({ items: state.cart }),
+    });
+
+    // Sync local cart with server-verified available items
+    state.cart = validated.items.map((it) => ({ product_id: it.product_id, quantity: it.quantity, selected_size: it.selected_size || "" }));
+    saveCart();
+
+    if (validated.items.length === 0) {
+      renderCart();
+      return;
+    }
+
+    renderShell(`
+      <section class="section">
+        <div class="container">
+          <h1 class="section-title" style="margin-bottom:32px">${t("cart_title")}</h1>
+          <div class="two-col">
+            <div>
+              ${validated.items.map((it) => `
+                <div class="cart-item" data-pid="${it.product_id}" data-size="${esc(it.selected_size || "")}">
+                  <img src="${esc(it.image || "/uploads/hero-editorial.jpg")}" alt="" />
+                  <div>
+                    <div class="product-artist">${esc(it.artist)}</div>
+                    <a href="/product/${esc(it.slug)}" data-nav="/product/${esc(it.slug)}" style="font-size:16px;font-weight:500">
+                      ${esc(state.lang === "ru" ? it.name_ru : it.name_en)} ${it.selected_size ? `<span class="badge" style="margin-left:6px">${esc(it.selected_size)}</span>` : ""}
+                    </a>
+                    ${it.is_preorder ? `<div style="margin-top:6px"><span class="badge badge-solid">${t("badge_preorder")}</span></div>` : ""}
+                    <div style="color:var(--text-sec);font-size:13px;margin-top:6px">${fmtKZT(it.unit_price_kzt)} · ${fmtUSD(it.unit_price_usd_approx)}</div>
+                  </div>
+                  <div class="cart-item-actions" style="display:flex;flex-direction:column;align-items:flex-end;gap:10px">
+                    <div class="qty-box">
+                      <button type="button" class="qty-btn cart-minus" data-pid="${it.product_id}" data-size="${esc(it.selected_size || "")}">−</button>
+                      <span class="qty-val">${it.quantity}</span>
+                      <button type="button" class="qty-btn cart-plus" data-pid="${it.product_id}" data-size="${esc(it.selected_size || "")}">+</button>
+                    </div>
+                    <div style="font-weight:500">${fmtKZT(it.line_total_kzt)}</div>
+                    <button type="button" class="nav-link cart-remove" data-pid="${it.product_id}" data-size="${esc(it.selected_size || "")}" style="font-size:11px">${t("cart_remove")}</button>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+
+            <div class="summary-card">
+              <div class="summary-row">
+                <span style="color:var(--text-sec)">${t("cart_subtotal")}</span>
+                <span>${fmtKZT(validated.subtotal_kzt)}</span>
+              </div>
+              <div class="summary-row">
+                <span style="color:var(--text-sec)">${t("cart_delivery")}</span>
+                <span style="color:var(--text-sec);text-align:right">
+                  ${validated.courier_negotiated ? t("cart_delivery_negotiated") : fmtKZT(validated.courier_fee_kzt)}
+                </span>
+              </div>
+              <div class="summary-row summary-total">
+                <span>${t("cart_total")}</span>
+                <span>${fmtKZT(validated.subtotal_kzt)}</span>
+              </div>
+              <div style="font-size:12px;color:var(--text-sec);margin-bottom:22px">
+                ${fmtUSD(validated.subtotal_usd_approx)} · ${t("cart_server_checked")}
+              </div>
+              <a href="/checkout" data-nav="/checkout" class="btn btn-primary" style="width:100%;margin-bottom:10px">${t("cart_checkout")}</a>
+              <a href="/shop" data-nav="/shop" class="btn btn-outline" style="width:100%">${t("cart_continue")}</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    `);
+
+    document.querySelectorAll(".cart-minus").forEach((b) => {
+      b.addEventListener("click", () => {
+        const pid = Number(b.getAttribute("data-pid"));
+        const sz = b.getAttribute("data-size") || "";
+        const item = state.cart.find((c) => c.product_id === pid && (c.selected_size || "") === sz);
+        if (item && item.quantity > 1) {
+          item.quantity -= 1;
+          saveCart();
+          renderCart();
+        }
+      });
+    });
+    document.querySelectorAll(".cart-plus").forEach((b) => {
+      b.addEventListener("click", () => {
+        const pid = Number(b.getAttribute("data-pid"));
+        const sz = b.getAttribute("data-size") || "";
+        const item = state.cart.find((c) => c.product_id === pid && (c.selected_size || "") === sz);
+        if (item) {
+          item.quantity = Math.min(99, item.quantity + 1);
+          saveCart();
+          renderCart();
+        }
+      });
+    });
+    document.querySelectorAll(".cart-remove").forEach((b) => {
+      b.addEventListener("click", () => {
+        const pid = Number(b.getAttribute("data-pid"));
+        const sz = b.getAttribute("data-size") || "";
+        state.cart = state.cart.filter((c) => !(c.product_id === pid && (c.selected_size || "") === sz));
+        saveCart();
+        renderCart();
+      });
+    });
+  }
+
+  // 5. CHECKOUT PAGE
+  async function renderCheckout() {
+    if (state.cart.length === 0) {
+      navigate("/cart");
+      return;
+    }
+
+    const validated = await api("/api/cart/validate", {
+      method: "POST",
+      body: JSON.stringify({ items: state.cart }),
+    });
+    if (!validated.items.length) {
+      navigate("/cart");
+      return;
+    }
+
+    renderShell(`
+      <section class="section">
+        <div class="container">
+          <h1 class="section-title" style="margin-bottom:10px">${t("checkout_title")}</h1>
+          <p style="color:var(--text-sec);max-width:680px;margin-bottom:36px">${t("checkout_subtitle")}</p>
+
+          <div class="two-col">
+            <form id="checkout-form" class="summary-card" style="background:var(--bg-main)">
+              <input type="text" name="website_url" class="honeypot" tabindex="-1" autocomplete="off" />
+
+              <div class="field-group">
+                <label class="field-label" for="co-name">${t("field_full_name")}</label>
+                <input id="co-name" class="input" type="text" required minlength="2" placeholder="Алихан Сериков / Alikhan Serikov" />
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="co-phone">${t("field_phone")}</label>
+                <input id="co-phone" class="input" type="tel" required placeholder="+7 700 123 45 67" />
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="co-ig">${t("field_instagram")}</label>
+                <input id="co-ig" class="input" type="text" required placeholder="@username" />
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="co-delivery">${t("field_delivery_method")}</label>
+                <select id="co-delivery" class="select">
+                  <option value="courier">${t("delivery_courier")}</option>
+                </select>
+                <div style="font-size:12px;color:var(--text-sec);margin-top:4px">${t("delivery_only_note")}</div>
+              </div>
+
+              <div class="field-group" id="co-address-wrap">
+                <label class="field-label" for="co-address">${t("field_address")}</label>
+                <input id="co-address" class="input" type="text" placeholder="Алматы, ул. Панфилова 100, кв. 12" />
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="co-comment">${t("field_comment")}</label>
+                <textarea id="co-comment" class="textarea"></textarea>
+              </div>
+
+              <div id="co-error" style="color:#fff;border:1px solid #fff;padding:12px;margin-bottom:16px;display:none;font-size:13px"></div>
+
+              <button type="submit" id="co-submit" class="btn btn-primary" style="width:100%">${t("submit_order")}</button>
+            </form>
+
+            <div class="summary-card">
+              <div class="field-label" style="margin-bottom:16px">${t("success_summary")}</div>
+              ${validated.items.map((it) => `
+                <div class="summary-row" style="border-bottom:1px solid var(--border)">
+                  <div>
+                    <div>${esc(state.lang === "ru" ? it.name_ru : it.name_en)}${it.selected_size ? ` (${esc(it.selected_size)})` : ""} × ${it.quantity}</div>
+                    ${it.is_preorder ? `<span class="badge" style="margin-top:4px;display:inline-block">${t("badge_preorder")}</span>` : ""}
+                  </div>
+                  <span style="white-space:nowrap">${fmtKZT(it.line_total_kzt)}</span>
+                </div>
+              `).join("")}
+
+              <div class="summary-row">
+                <span style="color:var(--text-sec)">${t("cart_subtotal")}</span>
+                <span>${fmtKZT(validated.subtotal_kzt)}</span>
+              </div>
+              <div class="summary-row">
+                <span style="color:var(--text-sec)">${t("cart_delivery")}</span>
+                <span id="co-delivery-fee-display" style="color:var(--text-sec)">
+                  ${validated.courier_negotiated ? t("cart_delivery_negotiated") : fmtKZT(validated.courier_fee_kzt)}
+                </span>
+              </div>
+              <div class="summary-row summary-total">
+                <span>${t("cart_total")}</span>
+                <span id="co-total-display">
+                  ${fmtKZT(validated.subtotal_kzt + (validated.courier_negotiated ? 0 : validated.courier_fee_kzt))}
+                </span>
+              </div>
+              <div style="font-size:12px;color:var(--text-sec)">
+                ${fmtUSD(validated.subtotal_usd_approx)} · 1 USD ≈ ${esc(validated.exchange_rate_kzt_per_usd)} KZT
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    `);
+
+    const deliverySel = document.getElementById("co-delivery");
+    const addrWrap = document.getElementById("co-address-wrap");
+    const feeDisp = document.getElementById("co-delivery-fee-display");
+    const totDisp = document.getElementById("co-total-display");
+
+    deliverySel.addEventListener("change", () => {
+      const isCourier = deliverySel.value === "courier";
+      addrWrap.style.display = isCourier ? "flex" : "none";
+      const fee = isCourier && !validated.courier_negotiated ? validated.courier_fee_kzt : 0;
+      feeDisp.textContent = isCourier
+        ? (validated.courier_negotiated ? t("cart_delivery_negotiated") : fmtKZT(fee))
+        : t("delivery_pickup");
+      totDisp.textContent = fmtKZT(validated.subtotal_kzt + fee);
+    });
+
+    document.getElementById("checkout-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errBox = document.getElementById("co-error");
+      const btn = document.getElementById("co-submit");
+      errBox.style.display = "none";
+      btn.disabled = true;
+      btn.textContent = t("submitting");
+
+      try {
+        const res = await api("/api/orders", {
+          method: "POST",
+          body: JSON.stringify({
+            full_name: document.getElementById("co-name").value,
+            phone: document.getElementById("co-phone").value,
+            instagram: document.getElementById("co-ig").value,
+            delivery_method: deliverySel.value,
+            delivery_address: deliverySel.value === "courier" ? document.getElementById("co-address").value : "",
+            customer_comment: document.getElementById("co-comment").value,
+            website_url: document.querySelector("[name='website_url']").value,
+            lang: state.lang,
+            items: state.cart,
+          }),
+        });
+        state.cart = [];
+        saveCart();
+        navigate(`/order-success/${encodeURIComponent(res.order.order_number)}`);
+      } catch (err) {
+        errBox.textContent = err.message || t("err_required");
+        errBox.style.display = "block";
+        btn.disabled = false;
+        btn.textContent = t("submit_order");
+      }
+    });
+  }
+
+  // 6. ORDER SUCCESS PAGE
+  async function renderOrderSuccess(orderNumber) {
+    let data;
+    try {
+      data = await api(`/api/orders/${encodeURIComponent(orderNumber)}`);
+    } catch {
+      renderShell(`<section class="section"><div class="container"><h1>Order not found</h1></div></section>`);
+      return;
+    }
+    const o = data.order;
+    const s = (state.storefront && state.storefront.settings) || {};
+    const ig = (s.instagram_username || "blankoclubkz").replace(/^@/, "");
+    const igMsg = state.lang === "ru" ? o.instagram_message_ru : o.instagram_message_en;
+
+    renderShell(`
+      <section class="section">
+        <div class="container" style="max-width:860px">
+          <div class="section-label">${t("success_label")}</div>
+          <h1 class="section-title" style="margin-bottom:14px">${t("success_title")}</h1>
+          <div style="font-size:20px;margin-bottom:22px;letter-spacing:0.08em">
+            ${t("success_number")}: <strong>#${esc(o.order_number)}</strong>
+          </div>
+
+          <div class="info-box" style="margin-top:0;margin-bottom:28px;border-color:var(--text-main);color:var(--text-main)">
+            ${t("success_notice")}
+          </div>
+
+          <div class="field-label">Instagram Direct Message</div>
+          <div class="order-msg-box" id="ig-summary-text">${esc(igMsg)}</div>
+
+          <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:40px">
+            <button type="button" class="btn btn-primary" id="copy-ig-btn">${t("success_copy")}</button>
+            <a href="https://ig.me/m/${esc(ig)}" target="_blank" rel="noopener noreferrer" class="btn btn-outline">${t("success_open_ig")}</a>
+          </div>
+
+          <div class="summary-card">
+            <div class="field-label" style="margin-bottom:14px">${t("success_summary")}</div>
+            ${o.items.map((it) => `
+              <div class="summary-row" style="border-bottom:1px solid var(--border)">
+                <span>${esc(state.lang === "ru" ? it.product_name_ru : it.product_name_en)}${it.selected_size ? ` (${esc(it.selected_size)})` : ""} × ${it.quantity}</span>
+                <span>${fmtKZT(it.line_total_kzt)}</span>
+              </div>
+            `).join("")}
+            <div class="summary-row summary-total">
+              <span>${t("cart_total")}</span>
+              <span>${fmtKZT(o.total_kzt)} (${fmtUSD(o.total_usd_approx)})</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    `);
+
+    document.getElementById("copy-ig-btn").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(igMsg);
+        toast(t("success_copied"));
+      } catch {
+        toast(t("success_copied"));
+      }
+    });
+  }
+
+  // 7. CONTACT PAGE
+  function renderContact() {
+    const s = (state.storefront && state.storefront.settings) || {};
+    const ig = (s.instagram_username || "blankoclubkz").replace(/^@/, "");
+    renderShell(`
+      <section class="section">
+        <div class="container">
+          <div class="section-label">BLANKO® · ALMATY</div>
+          <h1 class="section-title" style="margin-bottom:36px">${t("contact_page_title")}</h1>
+          <div class="two-col">
+            <form id="contact-form" class="summary-card" style="background:var(--bg-main)">
+              <div class="field-label" style="margin-bottom:18px">${t("contact_form_title")}</div>
+              <input type="text" name="website_url" class="honeypot" tabindex="-1" autocomplete="off" />
+              <div class="field-group">
+                <label class="field-label" for="cf-name">${t("contact_name")}</label>
+                <input id="cf-name" class="input" type="text" required />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="cf-contact">${t("contact_info")}</label>
+                <input id="cf-contact" class="input" type="text" required />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="cf-msg">${t("contact_msg")}</label>
+                <textarea id="cf-msg" class="textarea" required></textarea>
+              </div>
+              <button type="submit" class="btn btn-primary">${t("contact_send")}</button>
+            </form>
+            <div class="summary-card">
+              <div class="field-label" style="margin-bottom:14px">BLANKO CLUB KZ</div>
+              <p style="margin-bottom:12px">${esc(state.lang === "ru" ? s.contact_address_ru : s.contact_address_en)}</p>
+              <p style="color:var(--text-sec);margin-bottom:8px">Email: ${esc(s.contact_email || "concierge@blankoclubkz.com")}</p>
+              <p style="color:var(--text-sec);margin-bottom:20px">Phone: ${esc(s.contact_phone || "")}</p>
+              <a href="https://instagram.com/${esc(ig)}" target="_blank" rel="noopener noreferrer" class="btn btn-outline" style="width:100%">@${esc(ig)}</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    `);
+
+    document.getElementById("contact-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await api("/api/contact", {
+          method: "POST",
+          body: JSON.stringify({
+            name: document.getElementById("cf-name").value,
+            contact: document.getElementById("cf-contact").value,
+            message: document.getElementById("cf-msg").value,
+            website_url: document.querySelector("[name='website_url']").value,
+          }),
+        });
+        toast(t("contact_sent"));
+        e.target.reset();
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+  }
+
+  // 8. PRIVACY POLICY PAGE
+  function renderPrivacy() {
+    renderShell(`
+      <section class="section">
+        <div class="container" style="max-width:820px">
+          <div class="section-label">BLANKO® · KAZAKHSTAN</div>
+          <h1 class="section-title" style="margin-bottom:32px">${t("privacy_title")}</h1>
+          <div class="privacy-prose" style="display:flex;flex-direction:column;gap:16px;color:var(--text-sec);line-height:1.75">
+            ${t("privacy_body")}
+          </div>
+        </div>
+      </section>
+    `);
+  }
+
+  // 9. ADMIN PANEL
+  async function renderAdmin() {
+    try {
+      const me = await api("/api/admin/me");
+      state.adminUser = me.user;
+    } catch {
+      state.adminUser = null;
+    }
+
+    if (!state.adminUser) {
+      renderShell(`
+        <section class="section">
+          <div class="container" style="max-width:460px">
+            <div class="section-label">BLANKO® ADMIN</div>
+            <h1 class="section-title" style="margin-bottom:28px;font-size:32px">${t("admin_login_title")}</h1>
+            <form id="admin-login-form" class="summary-card">
+              <div class="field-group">
+                <label class="field-label" for="al-user">${t("admin_username")}</label>
+                <input id="al-user" class="input" type="text" required autocomplete="username" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="al-pass">${t("admin_password")}</label>
+                <input id="al-pass" class="input" type="password" required autocomplete="current-password" />
+              </div>
+              <div id="al-err" style="color:#fff;border:1px solid #fff;padding:10px;margin-bottom:14px;display:none;font-size:13px"></div>
+              <button type="submit" class="btn btn-primary" style="width:100%">${t("admin_login_btn")}</button>
+            </form>
+          </div>
+        </section>
+      `);
+      document.getElementById("admin-login-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          await api("/api/admin/login", {
+            method: "POST",
+            body: JSON.stringify({
+              username: document.getElementById("al-user").value,
+              password: document.getElementById("al-pass").value,
+            }),
+          });
+          renderAdmin();
+        } catch (err) {
+          const errEl = document.getElementById("al-err");
+          errEl.textContent = err.message;
+          errEl.style.display = "block";
+        }
+      });
+      return;
+    }
+
+    // Load admin datasets in parallel
+    const [dash, prods, cats, orders, sets] = await Promise.all([
+      api("/api/admin/dashboard"),
+      api("/api/admin/products"),
+      api("/api/admin/categories"),
+      api("/api/admin/orders"),
+      api("/api/admin/settings"),
+    ]);
+    state.adminData = {
+      dashboard: dash,
+      products: prods.products,
+      categories: cats.categories,
+      orders: orders.orders,
+      statuses: orders.statuses,
+      settings: sets.settings,
+    };
+
+    renderAdminView();
+  }
+
+  function renderAdminView() {
+    const tab = state.adminTab;
+    let bodyHtml = "";
+
+    if (tab === "dashboard") {
+      const m = state.adminData.dashboard.metrics;
+      const rec = state.adminData.dashboard.recent_orders;
+      bodyHtml = `
+        <div class="kpi-grid">
+          <div class="kpi-card"><div class="kpi-label">${t("kpi_total_orders")}</div><div class="kpi-value">${m.total_orders}</div></div>
+          <div class="kpi-card"><div class="kpi-label">${t("kpi_new_orders")}</div><div class="kpi-value">${m.new_orders}</div></div>
+          <div class="kpi-card"><div class="kpi-label">${t("kpi_paid_orders")}</div><div class="kpi-value">${m.paid_orders}</div></div>
+          <div class="kpi-card"><div class="kpi-label">${t("kpi_total_sales")}</div><div class="kpi-value">${fmtKZT(m.total_sales_kzt)}</div></div>
+        </div>
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Order</th><th>Customer</th><th>Instagram</th><th>Total</th><th>Status</th><th>Date</th></tr></thead>
+            <tbody>
+              ${rec.map((o) => `
+                <tr>
+                  <td><strong>#${esc(o.order_number)}</strong></td>
+                  <td>${esc(o.customer_name)}</td>
+                  <td>@${esc(o.customer_instagram)}</td>
+                  <td>${fmtKZT(o.total_kzt)}</td>
+                  <td><span class="badge">${esc(o.status)}</span></td>
+                  <td style="color:var(--text-sec)">${esc(o.created_at.slice(0, 16).replace("T", " "))}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    } else if (tab === "products") {
+      const editing = state.adminData.products.find((p) => p.id === state.editingProductId) || null;
+      bodyHtml = `
+        <div class="two-col">
+          <div class="data-table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Product</th><th>Artist</th><th>Price</th><th>Flags</th><th>Actions</th></tr></thead>
+              <tbody>
+                ${state.adminData.products.map((p) => `
+                  <tr>
+                    <td>
+                      <strong>${esc(state.lang === "ru" ? p.name_ru : p.name_en)}</strong>
+                      <div style="color:var(--text-sec);font-size:11px">${esc(state.lang === "ru" ? p.category_name_ru : p.category_name_en)}</div>
+                    </td>
+                    <td>${esc(p.artist)}</td>
+                    <td>${fmtKZT(p.price_kzt)}</td>
+                    <td>
+                      ${p.is_published ? `<span class="badge">LIVE</span>` : `<span class="badge">HIDDEN</span>`}
+                      ${p.is_preorder ? `<span class="badge badge-solid">PRE-ORDER</span>` : ""}
+                      ${p.is_sold_out ? `<span class="badge">SOLD OUT</span>` : ""}
+                    </td>
+                    <td style="display:flex;gap:6px;flex-wrap:wrap">
+                      <button type="button" class="btn btn-outline btn-sm prod-edit-btn" data-id="${p.id}">Edit</button>
+                      <button type="button" class="btn btn-outline btn-sm prod-del-btn" data-id="${p.id}">Del</button>
+                    </td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+
+          <form id="admin-prod-form" class="summary-card">
+            <div class="field-label" style="margin-bottom:14px">${editing ? `Edit #${editing.id}` : "Create Product"}</div>
+            <div class="field-group"><label class="field-label">Name (RU) *</label><input id="pf-name-ru" class="input" required value="${esc(editing ? editing.name_ru : "")}" /></div>
+            <div class="field-group"><label class="field-label">Name (EN) *</label><input id="pf-name-en" class="input" required value="${esc(editing ? editing.name_en : "")}" /></div>
+            <div class="field-group"><label class="field-label">Sizes (e.g. S, M, L, XL)</label><input id="pf-sizes" class="input" placeholder="S, M, L, XL" value="${esc(editing ? (editing.sizes || "") : "")}" /></div>
+            <div class="field-group"><label class="field-label">Artist</label><input id="pf-artist" class="input" value="${esc(editing ? editing.artist : "")}" /></div>
+            <div class="field-group">
+              <label class="field-label">Category</label>
+              <select id="pf-cat" class="select">
+                <option value="">—</option>
+                ${state.adminData.categories.map((c) => `<option value="${c.id}" ${editing && editing.category_id === c.id ? "selected" : ""}>${esc(c.name_ru)} / ${esc(c.name_en)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field-group"><label class="field-label">Price (KZT) *</label><input id="pf-price" class="input" type="number" min="0" required value="${esc(editing ? editing.price_kzt : "10000")}" /></div>
+            <div class="field-group"><label class="field-label">Type (RU / EN)</label>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+                <input id="pf-type-ru" class="input" placeholder="RU" value="${esc(editing ? editing.product_type_ru : "")}" />
+                <input id="pf-type-en" class="input" placeholder="EN" value="${esc(editing ? editing.product_type_en : "")}" />
+              </div>
+            </div>
+            <div class="field-group"><label class="field-label">Description (RU)</label><textarea id="pf-desc-ru" class="textarea">${esc(editing ? editing.description_ru : "")}</textarea></div>
+            <div class="field-group"><label class="field-label">Description (EN)</label><textarea id="pf-desc-en" class="textarea">${esc(editing ? editing.description_en : "")}</textarea></div>
+            <div class="field-group">
+              <label class="field-label">Image URLs (comma-separated) or Upload</label>
+              <input id="pf-images" class="input" value="${esc(editing ? (editing.images || []).join(", ") : "/uploads/hero-editorial.jpg")}" />
+              <input id="pf-upload" type="file" accept=".jpg,.jpeg,.png,.webp" style="margin-top:6px;font-size:12px" />
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px;font-size:12px">
+              <label><input type="checkbox" id="pf-pub" ${!editing || editing.is_published ? "checked" : ""} /> Published</label>
+              <label><input type="checkbox" id="pf-feat" ${editing && editing.is_featured ? "checked" : ""} /> Featured</label>
+              <label><input type="checkbox" id="pf-sold" ${editing && editing.is_sold_out ? "checked" : ""} /> Sold Out</label>
+              <label><input type="checkbox" id="pf-allow" ${!editing || editing.allow_purchase ? "checked" : ""} /> Allow Purchase</label>
+              <label><input type="checkbox" id="pf-pre" ${editing && editing.is_preorder ? "checked" : ""} /> Pre-order</label>
+            </div>
+            <div class="field-group"><label class="field-label">Pre-order Release Date</label><input id="pf-pre-date" class="input" placeholder="YYYY-MM-DD" value="${esc(editing ? editing.preorder_release_date : "")}" /></div>
+            <div class="field-group"><label class="field-label">Pre-order Conditions (RU)</label><input id="pf-pre-ru" class="input" value="${esc(editing ? editing.preorder_conditions_ru : "")}" /></div>
+            <div class="field-group"><label class="field-label">Pre-order Conditions (EN)</label><input id="pf-pre-en" class="input" value="${esc(editing ? editing.preorder_conditions_en : "")}" /></div>
+            <div style="display:flex;gap:8px">
+              <button type="submit" class="btn btn-primary" style="flex:1">${editing ? "Save Changes" : "Create Product"}</button>
+              ${editing ? `<button type="button" id="pf-cancel" class="btn btn-outline">Cancel</button>` : ""}
+            </div>
+          </form>
+        </div>
+      `;
+    } else if (tab === "orders") {
+      bodyHtml = `
+        <div style="display:flex;gap:12px;margin-bottom:20px;flex-wrap:wrap">
+          <input id="ord-search" class="input" style="max-width:320px" placeholder="Search #BLK-, name, phone, @ig..." />
+        </div>
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Order</th><th>Customer</th><th>Items</th><th>Total (Stored)</th><th>Status & Notes</th></tr></thead>
+            <tbody>
+              ${state.adminData.orders.map((o) => `
+                <tr class="admin-order-row" data-search="${esc((o.order_number + " " + o.customer_name + " " + o.customer_phone + " " + o.customer_instagram).toLowerCase())}">
+                  <td>
+                    <strong>#${esc(o.order_number)}</strong>
+                    <div style="font-size:11px;color:var(--text-sec)">${esc(o.created_at.slice(0, 16).replace("T", " "))}</div>
+                  </td>
+                  <td>
+                    <div>${esc(o.customer_name)}</div>
+                    <div style="font-size:12px;color:var(--text-sec)">${esc(o.customer_phone)} · @${esc(o.customer_instagram)}</div>
+                    <div style="font-size:12px;color:var(--text-sec)">${esc(o.delivery_method)} ${o.delivery_address ? "— " + esc(o.delivery_address) : ""}</div>
+                    ${o.customer_comment ? `<div style="font-size:12px;margin-top:4px">“${esc(o.customer_comment)}”</div>` : ""}
+                  </td>
+                  <td>
+                    ${(o.items || []).map((it) => `<div>${esc(it.product_name_en)} × ${it.quantity} (${fmtKZT(it.line_total_kzt)})</div>`).join("")}
+                  </td>
+                  <td>
+                    <strong>${fmtKZT(o.total_kzt)}</strong>
+                    <div style="font-size:11px;color:var(--text-sec)">${fmtUSD(o.total_usd_approx)} @ ${esc(o.exchange_rate_kzt_per_usd)}</div>
+                  </td>
+                  <td style="min-width:240px">
+                    <select class="select ord-status-sel" data-id="${o.id}" style="margin-bottom:8px;padding:8px">
+                      ${state.adminData.statuses.map((st) => `<option value="${st}" ${o.status === st ? "selected" : ""}>${st}</option>`).join("")}
+                    </select>
+                    <input class="input ord-notes-inp" data-id="${o.id}" placeholder="Internal notes..." value="${esc(o.internal_notes || "")}" style="padding:8px;margin-bottom:6px" />
+                    <button type="button" class="btn btn-outline btn-sm ord-save-btn" data-id="${o.id}">Update</button>
+                  </td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    } else if (tab === "categories") {
+      const editingCat = state.adminData.categories.find((c) => c.id === state.editingCategoryId) || null;
+      bodyHtml = `
+        <div class="two-col">
+          <div class="data-table-wrap">
+            <table class="data-table">
+              <thead><tr><th>RU</th><th>EN</th><th>Slug</th><th>Products</th><th>Actions</th></tr></thead>
+              <tbody>
+                ${state.adminData.categories.map((c) => `
+                  <tr>
+                    <td>${esc(c.name_ru)}</td>
+                    <td>${esc(c.name_en)}</td>
+                    <td style="color:var(--text-sec)">${esc(c.slug)}</td>
+                    <td>${c.product_count}</td>
+                    <td style="display:flex;gap:6px">
+                      <button type="button" class="btn btn-outline btn-sm cat-edit-btn" data-id="${c.id}">Edit</button>
+                      <button type="button" class="btn btn-outline btn-sm cat-del-btn" data-id="${c.id}">Del</button>
+                    </td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+          <form id="admin-cat-form" class="summary-card">
+            <div class="field-label" style="margin-bottom:14px">${editingCat ? "Edit Category" : "Create Category"}</div>
+            <div class="field-group"><label class="field-label">Name (RU) *</label><input id="cf-ru" class="input" required value="${esc(editingCat ? editingCat.name_ru : "")}" /></div>
+            <div class="field-group"><label class="field-label">Name (EN) *</label><input id="cf-en" class="input" required value="${esc(editingCat ? editingCat.name_en : "")}" /></div>
+            <div class="field-group"><label class="field-label">Image URL</label><input id="cf-img" class="input" value="${esc(editingCat ? editingCat.image_url : "")}" /></div>
+            <div class="field-group"><label class="field-label">Sort Order</label><input id="cf-sort" class="input" type="number" value="${esc(editingCat ? editingCat.sort_order : "0")}" /></div>
+            <div style="display:flex;gap:8px">
+              <button type="submit" class="btn btn-primary" style="flex:1">${editingCat ? "Save" : "Create"}</button>
+              ${editingCat ? `<button type="button" id="cf-cancel" class="btn btn-outline">Cancel</button>` : ""}
+            </div>
+          </form>
+        </div>
+      `;
+    } else if (tab === "settings") {
+      const s = state.adminData.settings;
+      bodyHtml = `
+        <form id="admin-settings-form" class="summary-card" style="max-width:760px">
+          <div class="field-group"><label class="field-label">Store Name</label><input id="st-name" class="input" value="${esc(s.store_name)}" /></div>
+          <div class="field-group"><label class="field-label">Instagram Username</label><input id="st-ig" class="input" value="${esc(s.instagram_username)}" /></div>
+          <div class="field-group"><label class="field-label">Contact Email</label><input id="st-email" class="input" value="${esc(s.contact_email)}" /></div>
+          <div class="field-group"><label class="field-label">Contact Phone</label><input id="st-phone" class="input" value="${esc(s.contact_phone)}" /></div>
+          <div class="field-group"><label class="field-label">Exchange Rate Source URL</label><input id="st-rate-src" class="input" value="${esc(s.exchange_rate_source)}" /></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="field-group"><label class="field-label">Manual Fallback Rate (KZT/USD)</label><input id="st-rate-man" class="input" type="number" step="0.01" value="${esc(s.exchange_rate_manual_kzt)}" /></div>
+            <div class="field-group"><label class="field-label">Current Active Rate (KZT/USD)</label><input id="st-rate-cur" class="input" type="number" step="0.01" value="${esc(s.exchange_rate_current_kzt)}" /></div>
+          </div>
+          <div style="margin-bottom:18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+            <button type="button" id="refresh-rate-btn" class="btn btn-outline btn-sm">Refresh Exchange Rate Now</button>
+            <span style="font-size:12px;color:var(--text-sec)">${t("rate_updated")}: ${esc(s.exchange_rate_updated_at)}</span>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="field-group"><label class="field-label">Courier Delivery Fee (KZT)</label><input id="st-fee" class="input" type="number" value="${esc(s.courier_fee_kzt)}" /></div>
+            <div class="field-group"><label class="field-label">Courier Negotiated (1 = yes, 0 = fixed)</label><input id="st-neg" class="input" value="${esc(s.courier_negotiated)}" /></div>
+          </div>
+          <div class="field-group"><label class="field-label">Background Music Enabled (1 / 0)</label><input id="st-mus-en" class="input" value="${esc(s.bg_music_enabled || "1")}" /></div>
+          <div class="field-group"><label class="field-label">Music Track Title</label><input id="st-mus-title" class="input" value="${esc(s.bg_music_title || "")}" /></div>
+          <div class="field-group"><label class="field-label">Music File URL or Upload (MP3/WAV/M4A)</label><input id="st-mus-url" class="input" value="${esc(s.bg_music_url || "")}" /><input id="st-mus-upload" type="file" accept=".mp3,.wav,.m4a,.ogg" style="margin-top:6px;font-size:12px" /></div>
+          <div class="field-group"><label class="field-label">Telegram Bot Token (for new order alerts)</label><input id="st-tg-tok" class="input" type="password" placeholder="123456:ABC..." value="${esc(s.telegram_bot_token || "")}" /></div>
+          <div class="field-group"><label class="field-label">Telegram Chat ID</label><input id="st-tg-chat" class="input" placeholder="123456789" value="${esc(s.telegram_chat_id || "")}" /></div>
+          <button type="submit" class="btn btn-primary">Save Settings</button>
+        </form>
+      `;
+    } else if (tab === "homepage") {
+      const s = state.adminData.settings;
+      bodyHtml = `
+        <form id="admin-home-form" class="summary-card" style="max-width:760px">
+          <div class="field-group"><label class="field-label">Hero Headline (RU)</label><input id="hp-h-ru" class="input" value="${esc(s.hero_headline_ru)}" /></div>
+          <div class="field-group"><label class="field-label">Hero Headline (EN)</label><input id="hp-h-en" class="input" value="${esc(s.hero_headline_en)}" /></div>
+          <div class="field-group"><label class="field-label">Hero Subheadline (RU)</label><input id="hp-sh-ru" class="input" value="${esc(s.hero_subheadline_ru)}" /></div>
+          <div class="field-group"><label class="field-label">Hero Subheadline (EN)</label><input id="hp-sh-en" class="input" value="${esc(s.hero_subheadline_en)}" /></div>
+          <div class="field-group"><label class="field-label">Hero Image URL</label><input id="hp-img" class="input" value="${esc(s.hero_image_url)}" /></div>
+          <div class="field-group"><label class="field-label">Promo Banner Active (1 / 0)</label><input id="hp-pa" class="input" value="${esc(s.promo_banner_active)}" /></div>
+          <div class="field-group"><label class="field-label">Promo Banner (RU)</label><input id="hp-p-ru" class="input" value="${esc(s.promo_banner_ru)}" /></div>
+          <div class="field-group"><label class="field-label">Promo Banner (KZ)</label><input id="hp-p-kz" class="input" value="${esc(s.promo_banner_kz || "")}" /></div>
+          <div class="field-group"><label class="field-label">Promo Banner (EN)</label><input id="hp-p-en" class="input" value="${esc(s.promo_banner_en)}" /></div>
+          <div class="field-group"><label class="field-label">Featured Product IDs (JSON array)</label><input id="hp-feat" class="input" value="${esc(s.featured_product_ids)}" /></div>
+          <div class="field-group"><label class="field-label">Homepage About (RU)</label><textarea id="hp-ab-ru" class="textarea">${esc(s.homepage_about_ru)}</textarea></div>
+          <div class="field-group"><label class="field-label">Homepage About (EN)</label><textarea id="hp-ab-en" class="textarea">${esc(s.homepage_about_en)}</textarea></div>
+          <button type="submit" class="btn btn-primary">Save Homepage</button>
+        </form>
+      `;
+    }
+
+    renderShell(`
+      <section class="admin-shell">
+        <div class="container">
+          <div class="section-header" style="margin-bottom:24px">
+            <div>
+              <div class="section-label">BLANKO® ADMIN · ${esc(state.adminUser.username)}</div>
+              <h1 class="section-title" style="font-size:34px">Control Panel</h1>
+            </div>
+            <button type="button" id="admin-logout-btn" class="btn btn-outline btn-sm">${t("admin_logout")}</button>
+          </div>
+
+          <div class="admin-tabs">
+            ${["dashboard", "products", "orders", "categories", "settings", "homepage"].map((tb) => `
+              <button type="button" class="admin-tab ${tab === tb ? "active" : ""}" data-tab="${tb}">${t("admin_tab_" + tb)}</button>
+            `).join("")}
+          </div>
+
+          ${bodyHtml}
+        </div>
+      </section>
+    `);
+
+    bindAdminEvents();
+  }
+
+  function bindAdminEvents() {
+    document.querySelectorAll(".admin-tab").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.adminTab = b.getAttribute("data-tab");
+        renderAdminView();
+      });
+    });
+
+    document.getElementById("admin-logout-btn").addEventListener("click", async () => {
+      await api("/api/admin/logout", { method: "POST", body: "{}" });
+      state.adminUser = null;
+      renderAdmin();
+    });
+
+    // Products events
+    const pf = document.getElementById("admin-prod-form");
+    if (pf) {
+      const uploadInp = document.getElementById("pf-upload");
+      if (uploadInp) {
+        uploadInp.addEventListener("change", async () => {
+          if (!uploadInp.files[0]) return;
+          const fd = new FormData();
+          fd.append("file", uploadInp.files[0]);
+          try {
+            const res = await api("/api/admin/upload", { method: "POST", body: fd });
+            const cur = document.getElementById("pf-images").value.trim();
+            document.getElementById("pf-images").value = cur ? `${res.url}, ${cur}` : res.url;
+            toast("Image uploaded");
+          } catch (err) {
+            toast(err.message, true);
+          }
+        });
+      }
+
+      pf.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const payload = {
+          name_ru: document.getElementById("pf-name-ru").value,
+          name_en: document.getElementById("pf-name-en").value,
+          sizes: document.getElementById("pf-sizes").value,
+          artist: document.getElementById("pf-artist").value,
+          category_id: document.getElementById("pf-cat").value || null,
+          price_kzt: Number(document.getElementById("pf-price").value),
+          product_type_ru: document.getElementById("pf-type-ru").value,
+          product_type_en: document.getElementById("pf-type-en").value,
+          description_ru: document.getElementById("pf-desc-ru").value,
+          description_en: document.getElementById("pf-desc-en").value,
+          images: document.getElementById("pf-images").value,
+          is_published: document.getElementById("pf-pub").checked,
+          is_featured: document.getElementById("pf-feat").checked,
+          is_sold_out: document.getElementById("pf-sold").checked,
+          allow_purchase: document.getElementById("pf-allow").checked,
+          is_preorder: document.getElementById("pf-pre").checked,
+          preorder_release_date: document.getElementById("pf-pre-date").value,
+          preorder_conditions_ru: document.getElementById("pf-pre-ru").value,
+          preorder_conditions_en: document.getElementById("pf-pre-en").value,
+        };
+        if (state.editingProductId) {
+          await api(`/api/admin/products/${state.editingProductId}`, { method: "PUT", body: JSON.stringify(payload) });
+          state.editingProductId = null;
+        } else {
+          await api("/api/admin/products", { method: "POST", body: JSON.stringify(payload) });
+        }
+        await refreshStorefront();
+        renderAdmin();
+      });
+
+      const cancelBtn = document.getElementById("pf-cancel");
+      if (cancelBtn) cancelBtn.addEventListener("click", () => { state.editingProductId = null; renderAdminView(); });
+
+      document.querySelectorAll(".prod-edit-btn").forEach((b) => {
+        b.addEventListener("click", () => { state.editingProductId = Number(b.getAttribute("data-id")); renderAdminView(); });
+      });
+      document.querySelectorAll(".prod-del-btn").forEach((b) => {
+        b.addEventListener("click", async () => {
+          await api(`/api/admin/products/${b.getAttribute("data-id")}`, { method: "DELETE" });
+          await refreshStorefront();
+          renderAdmin();
+        });
+      });
+    }
+
+    // Orders events
+    const ordSearch = document.getElementById("ord-search");
+    if (ordSearch) {
+      ordSearch.addEventListener("input", () => {
+        const q = ordSearch.value.trim().toLowerCase();
+        document.querySelectorAll(".admin-order-row").forEach((row) => {
+          row.style.display = row.getAttribute("data-search").includes(q) ? "" : "none";
+        });
+      });
+    }
+    document.querySelectorAll(".ord-save-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const oid = b.getAttribute("data-id");
+        const status = document.querySelector(`.ord-status-sel[data-id="${oid}"]`).value;
+        const notes = document.querySelector(`.ord-notes-inp[data-id="${oid}"]`).value;
+        await api(`/api/admin/orders/${oid}`, { method: "PUT", body: JSON.stringify({ status, internal_notes: notes }) });
+        toast("Order updated");
+        renderAdmin();
+      });
+    });
+
+    // Categories events
+    const cf = document.getElementById("admin-cat-form");
+    if (cf) {
+      cf.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const payload = {
+          name_ru: document.getElementById("cf-ru").value,
+          name_en: document.getElementById("cf-en").value,
+          image_url: document.getElementById("cf-img").value,
+          sort_order: Number(document.getElementById("cf-sort").value || 0),
+        };
+        if (state.editingCategoryId) {
+          await api(`/api/admin/categories/${state.editingCategoryId}`, { method: "PUT", body: JSON.stringify(payload) });
+          state.editingCategoryId = null;
+        } else {
+          await api("/api/admin/categories", { method: "POST", body: JSON.stringify(payload) });
+        }
+        await refreshStorefront();
+        renderAdmin();
+      });
+      const cCancel = document.getElementById("cf-cancel");
+      if (cCancel) cCancel.addEventListener("click", () => { state.editingCategoryId = null; renderAdminView(); });
+      document.querySelectorAll(".cat-edit-btn").forEach((b) => {
+        b.addEventListener("click", () => { state.editingCategoryId = Number(b.getAttribute("data-id")); renderAdminView(); });
+      });
+      document.querySelectorAll(".cat-del-btn").forEach((b) => {
+        b.addEventListener("click", async () => {
+          await api(`/api/admin/categories/${b.getAttribute("data-id")}`, { method: "DELETE" });
+          await refreshStorefront();
+          renderAdmin();
+        });
+      });
+    }
+
+    // Settings events
+    const sfForm = document.getElementById("admin-settings-form");
+    if (sfForm) {
+      const musUp = document.getElementById("st-mus-upload");
+      if (musUp) {
+        musUp.addEventListener("change", async () => {
+          if (!musUp.files[0]) return;
+          const fd = new FormData();
+          fd.append("file", musUp.files[0]);
+          try {
+            const res = await api("/api/admin/upload", { method: "POST", body: fd });
+            document.getElementById("st-mus-url").value = res.url;
+            toast("Audio uploaded");
+          } catch (err) { toast(err.message, true); }
+        });
+      }
+      document.getElementById("refresh-rate-btn").addEventListener("click", async () => {
+        const res = await api("/api/admin/currency/refresh", { method: "POST", body: "{}" });
+        toast(res.ok ? `Rate updated: ${res.rate}` : `Fallback active: ${res.rate}`);
+        await refreshStorefront();
+        renderAdmin();
+      });
+      sfForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        await api("/api/admin/settings", {
+          method: "PUT",
+          body: JSON.stringify({
+            store_name: document.getElementById("st-name").value,
+            instagram_username: document.getElementById("st-ig").value,
+            contact_email: document.getElementById("st-email").value,
+            contact_phone: document.getElementById("st-phone").value,
+            exchange_rate_source: document.getElementById("st-rate-src").value,
+            exchange_rate_manual_kzt: document.getElementById("st-rate-man").value,
+            exchange_rate_current_kzt: document.getElementById("st-rate-cur").value,
+            courier_fee_kzt: document.getElementById("st-fee").value,
+            courier_negotiated: document.getElementById("st-neg").value,
+            bg_music_enabled: document.getElementById("st-mus-en").value,
+            bg_music_title: document.getElementById("st-mus-title").value,
+            bg_music_url: document.getElementById("st-mus-url").value,
+            telegram_bot_token: document.getElementById("st-tg-tok").value,
+            telegram_chat_id: document.getElementById("st-tg-chat").value,
+          }),
+        });
+        toast("Settings saved");
+        await refreshStorefront();
+        renderAdmin();
+      });
+    }
+
+    // Homepage editor events
+    const hpForm = document.getElementById("admin-home-form");
+    if (hpForm) {
+      hpForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        await api("/api/admin/settings", {
+          method: "PUT",
+          body: JSON.stringify({
+            hero_headline_ru: document.getElementById("hp-h-ru").value,
+            hero_headline_en: document.getElementById("hp-h-en").value,
+            hero_subheadline_ru: document.getElementById("hp-sh-ru").value,
+            hero_subheadline_en: document.getElementById("hp-sh-en").value,
+            hero_image_url: document.getElementById("hp-img").value,
+            promo_banner_active: document.getElementById("hp-pa").value,
+            promo_banner_ru: document.getElementById("hp-p-ru").value,
+            promo_banner_kz: document.getElementById("hp-p-kz").value,
+            promo_banner_en: document.getElementById("hp-p-en").value,
+            featured_product_ids: document.getElementById("hp-feat").value,
+            homepage_about_ru: document.getElementById("hp-ab-ru").value,
+            homepage_about_en: document.getElementById("hp-ab-en").value,
+          }),
+        });
+        toast("Homepage updated");
+        await refreshStorefront();
+        renderAdmin();
+      });
+    }
+  }
+
+  async function refreshStorefront() {
+    state.storefront = await api("/api/storefront");
+  }
+
+  async function renderRoute() {
+    if (!state.storefront) {
+      await refreshStorefront();
+    }
+    const path = getLoc().pathname;
+    if (path === "/" || path === "") return renderHome();
+    if (path === "/shop") return renderShop();
+    if (path.startsWith("/product/")) return renderProduct(decodeURIComponent(path.slice("/product/".length)));
+    if (path === "/cart") return renderCart();
+    if (path === "/checkout") return renderCheckout();
+    if (path.startsWith("/order-success/")) return renderOrderSuccess(decodeURIComponent(path.slice("/order-success/".length)));
+    if (path === "/contact") return renderContact();
+    if (path === "/privacy") return renderPrivacy();
+    if (path.startsWith("/admin")) return renderAdmin();
+    return renderHome();
+  }
+
+  window.addEventListener("popstate", () => { state.currentPath = initialPath(); renderRoute(); });
+  document.documentElement.lang = state.lang;
+  renderRoute();
+})();
