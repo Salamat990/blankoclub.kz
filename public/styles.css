@@ -1003,3 +1003,393 @@ img {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Editorial Entrance Curtain & Reveal */
+.blanko-intro {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.blanko-curtain-top,
+.blanko-curtain-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 50%;
+  background: #050505;
+  transition: transform 0.78s cubic-bezier(0.77, 0, 0.175, 1);
+  will-change: transform;
+}
+
+.blanko-curtain-top {
+  top: 0;
+  border-bottom: 1px solid #1a1a1a;
+}
+
+.blanko-curtain-bottom {
+  bottom: 0;
+  border-top: 1px solid #1a1a1a;
+}
+
+.blanko-intro.is-splitting {
+  pointer-events: none;
+}
+
+.blanko-intro.is-splitting .blanko-curtain-top {
+  transform: translateY(-102%);
+}
+
+.blanko-intro.is-splitting .blanko-curtain-bottom {
+  transform: translateY(102%);
+}
+
+.blanko-intro-stage {
+  position: relative;
+  z-index: 2;
+  width: min(340px, 84vw);
+  text-align: center;
+  transition: opacity 0.35s ease, transform 0.45s ease;
+}
+
+.blanko-intro.is-splitting .blanko-intro-stage {
+  opacity: 0;
+  transform: scale(0.96);
+}
+
+.blanko-intro-kicker {
+  font-size: 10px;
+  letter-spacing: 0.34em;
+  color: #999999;
+  text-transform: uppercase;
+  margin-bottom: 10px;
+  min-height: 14px;
+}
+
+.blanko-intro-logo {
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: clamp(40px, 7vw, 72px);
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  color: #ffffff;
+  text-transform: uppercase;
+  animation: blankoBlurFocus 0.85s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.blanko-intro-logo sup {
+  font-size: 0.32em;
+  letter-spacing: 0;
+  vertical-align: super;
+}
+
+.blanko-intro-bar {
+  width: 100%;
+  height: 1px;
+  background: #292929;
+  margin: 18px 0 12px;
+  overflow: hidden;
+}
+
+.blanko-intro-bar span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #ffffff;
+  transform-origin: left center;
+  animation: blankoLineSweep 1.65s cubic-bezier(0.65, 0, 0.35, 1) forwards;
+}
+
+.blanko-intro-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  letter-spacing: 0.24em;
+  color: #999999;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hero Breathing Zoom & Masked Reveal */
+.hero-media img {
+  animation: blankoHeroZoom 18s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.hero-content > * {
+  animation: blankoFadeUp 0.78s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.hero-content > *:nth-child(2) { animation-delay: 0.1s; }
+.hero-content > *:nth-child(3) { animation-delay: 0.2s; }
+.hero-content > *:nth-child(4) { animation-delay: 0.3s; }
+
+/* Staggered Scroll Reveal */
+.reveal-item {
+  opacity: 0;
+  transform: translateY(24px);
+  transition: opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1), transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+
+.reveal-item.is-revealed {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Minimalist Editorial Cursor (Desktop hover devices only) */
+.blanko-cursor {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .blanko-cursor {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #ffffff;
+    mix-blend-mode: difference;
+    pointer-events: none;
+    z-index: 9998;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transform: translate(-50%, -50%);
+    transition: width 0.25s cubic-bezier(0.22, 1, 0.36, 1), height 0.25s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, background 0.2s ease;
+    opacity: 0;
+  }
+
+  .blanko-cursor span {
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.16em;
+    color: #050505;
+    opacity: 0;
+    transition: opacity 0.18s ease;
+  }
+
+  .blanko-cursor.is-visible {
+    opacity: 1;
+  }
+
+  .blanko-cursor.is-link {
+    width: 28px;
+    height: 28px;
+  }
+
+  .blanko-cursor.is-card {
+    width: 54px;
+    height: 54px;
+    mix-blend-mode: normal;
+    background: #ffffff;
+  }
+
+  .blanko-cursor.is-card span {
+    opacity: 1;
+  }
+}
+
+@keyframes blankoBlurFocus {
+  from { opacity: 0; filter: blur(10px); letter-spacing: 0.38em; transform: scale(1.04); }
+  to { opacity: 1; filter: blur(0); letter-spacing: 0.2em; transform: scale(1); }
+}
+
+@keyframes blankoLineSweep {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@keyframes blankoHeroZoom {
+  from { transform: scale(1); }
+  to { transform: scale(1.06); }
+}
+
+@keyframes blankoFadeUp {
+  from { opacity: 0; transform: translateY(18px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .blanko-intro, .blanko-curtain-top, .blanko-curtain-bottom, .blanko-intro-logo, .blanko-intro-bar span, .hero-media img, .hero-content > *, .reveal-item {
+    animation: none !important;
+    transition: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  .blanko-cursor { display: none !important; }
+}
+
+/* Continuous Ambient Editorial Animations */
+.blanko-grain {
+  position: fixed;
+  inset: -40px;
+  z-index: 9990;
+  pointer-events: none;
+  opacity: 0.04;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 180px 180px;
+  animation: blankoGrainShift 0.7s steps(4) infinite;
+}
+
+@keyframes blankoGrainShift {
+  0% { transform: translate(0, 0); }
+  25% { transform: translate(-12px, 8px); }
+  50% { transform: translate(10px, -10px); }
+  75% { transform: translate(-8px, -6px); }
+  100% { transform: translate(0, 0); }
+}
+
+.music-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+  margin-right: 2px;
+}
+
+.music-eq span {
+  display: block;
+  width: 2px;
+  height: 3px;
+  background: var(--text-sec);
+  transition: height 0.2s ease, background 0.2s ease;
+}
+
+.music-player.is-playing .music-eq span {
+  background: var(--text-main);
+  animation: blankoEqBar 0.75s ease-in-out infinite alternate;
+}
+
+.music-player.is-playing .music-eq span:nth-child(2) { animation-delay: 0.18s; }
+.music-player.is-playing .music-eq span:nth-child(3) { animation-delay: 0.36s; }
+.music-player.is-playing .music-eq span:nth-child(4) { animation-delay: 0.12s; }
+
+@keyframes blankoEqBar {
+  0% { height: 3px; }
+  100% { height: 12px; }
+}
+
+.editorial-ticker {
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-main);
+  overflow: hidden;
+  white-space: nowrap;
+  padding: 11px 0;
+}
+
+.editorial-ticker-track {
+  display: inline-flex;
+  align-items: center;
+  gap: 32px;
+  font-size: 10px;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: var(--text-sec);
+  animation: blankoTicker 36s linear infinite;
+}
+
+.editorial-ticker:hover .editorial-ticker-track {
+  animation-play-state: paused;
+}
+
+@keyframes blankoTicker {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .blanko-grain, .music-player.is-playing .music-eq span, .editorial-ticker-track {
+    animation: none !important;
+  }
+}
+
+/* Packaging Options with Photo, Price & Sold Out */
+.pkg-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  margin-bottom: 22px;
+}
+
+.pkg-card-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-main);
+  color: var(--text-main);
+  text-align: left;
+  transition: border-color 0.2s var(--ease), background 0.2s var(--ease);
+}
+
+.pkg-card-btn:hover:not(:disabled) {
+  border-color: var(--text-sec);
+}
+
+.pkg-card-btn.active {
+  border-color: var(--text-main);
+  background: var(--bg-sec);
+}
+
+.pkg-card-btn.is-sold-out {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.pkg-thumb {
+  width: 46px;
+  height: 46px;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: #0b0b0b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  font-size: 11px;
+  color: var(--text-sec);
+}
+
+.pkg-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.pkg-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.pkg-name {
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-main);
+}
+
+.pkg-price {
+  font-size: 12px;
+  color: var(--text-sec);
+  margin-top: 2px;
+}
+
+.pkg-soldout-tag {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: #E02424;
+  border: 1px solid #E02424;
+  padding: 3px 7px;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}

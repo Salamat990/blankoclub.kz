@@ -6,6 +6,7 @@ server-side price/availability validation, PBKDF2 + HMAC-SHA256 admin auth,
 multipart image uploads, and live KZT/USD exchange-rate support.
 """
 
+import base64
 import email.parser
 import email.policy
 import hashlib
@@ -30,6 +31,12 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PUBLIC_DIR = os.path.join(BASE_DIR, "public")
 UPLOADS_DIR = os.path.join(PUBLIC_DIR, "uploads")
 DB_PATH = os.environ.get("BLANKO_DB_PATH", os.path.join(BASE_DIR, "blanko.db"))
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+try:
+    import psycopg2
+    import psycopg2.extras
+except ImportError:
+    psycopg2 = None
 SECRET_FILE = os.path.join(BASE_DIR, ".secret_key")
 
 HOST = os.environ.get("HOST", "0.0.0.0")
@@ -37,6 +44,35 @@ PORT = int(os.environ.get("PORT", "8080"))
 
 ADMIN_DEFAULT_USER = os.environ.get("ADMIN_USERNAME", "admin")
 ADMIN_DEFAULT_PASS = os.environ.get("ADMIN_PASSWORD", "BlankoAdmin2026!")
+
+DEFAULT_PACKAGING_OPTIONS = [
+    {"code": "standard", "name_ru": "Стандарт", "name_kz": "Стандарт", "name_en": "Standard", "price_kzt": 0, "image_url": "", "in_stock": True},
+    {"code": "bag", "name_ru": "Фирменный пакет", "name_kz": "Фирмалық пакет", "name_en": "Branded Bag", "price_kzt": 1500, "image_url": "/uploads/pkg-bag.jpg", "in_stock": True},
+    {"code": "box_bag", "name_ru": "Коробка + пакет BLANKO®", "name_kz": "Қорап + пакет BLANKO®", "name_en": "Box + Bag BLANKO®", "price_kzt": 3500, "image_url": "/uploads/pkg-box-bag.jpg", "in_stock": True},
+]
+
+
+def get_packaging_options(settings: dict[str, str]) -> list[dict]:
+    raw = settings.get("packaging_options", "")
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list) and len(parsed) > 0:
+                return parsed
+        except Exception:
+            pass
+    return [dict(x) for x in DEFAULT_PACKAGING_OPTIONS]
+
+PACKAGING_LABELS_RU = {
+    "standard": "Стандартная упаковка",
+    "bag": "Фирменный пакет BLANKO®",
+    "box_bag": "Коробка + пакет BLANKO®",
+}
+
+
+def normalize_packaging(val: str) -> str:
+    v = (val or "").strip().lower()
+    return v if v in PACKAGING_LABELS_RU else "standard"
 
 ORDER_STATUSES = [
     "NEW",
@@ -135,7 +171,93 @@ def check_rate_limit(ip: str, bucket: str, max_reqs: int = 10, window_sec: int =
     return True
 
 
-def get_db() -> sqlite3.Connection:
+class PgCursorWrapper:
+    def __init__(self, cur, lastrowid=None):
+        self._cur = cur
+        self.lastrowid = lastrowid
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+
+class PgConnWrapper:
+    def __init__(self, pg_conn):
+        self._conn = pg_conn
+        self._conn.autocommit = True
+
+    def _translate_sql(self, sql: str) -> str:
+        s = sql.strip()
+        up = s.upper()
+        if up.startswith("BEGIN IMMEDIATE") or up == "BEGIN":
+            return "BEGIN"
+        if up.startswith("INSERT OR IGNORE INTO STORE_SETTINGS"):
+            s = re.sub(r"INSERT\s+OR\s+IGNORE\s+INTO", "INSERT INTO", s, flags=re.IGNORECASE)
+            s = s.rstrip(";") + " ON CONFLICT (key) DO NOTHING"
+        elif up.startswith("INSERT OR REPLACE INTO STORE_SETTINGS"):
+            s = re.sub(r"INSERT\s+OR\s+REPLACE\s+INTO", "INSERT INTO", s, flags=re.IGNORECASE)
+            s = s.rstrip(";") + " ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at"
+        elif up.startswith("INSERT OR REPLACE INTO MEDIA_FILES"):
+            s = re.sub(r"INSERT\s+OR\s+REPLACE\s+INTO", "INSERT INTO", s, flags=re.IGNORECASE)
+            s = s.rstrip(";") + " ON CONFLICT (filename) DO UPDATE SET content_type = EXCLUDED.content_type, data_b64 = EXCLUDED.data_b64, created_at = EXCLUDED.created_at"
+        return s.replace("?", "%s")
+
+    def execute(self, sql: str, params=()):
+        s = self._translate_sql(sql)
+        up = s.strip().upper()
+        if up == "BEGIN":
+            self._conn.autocommit = False
+            cur = self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+            return PgCursorWrapper(cur)
+        if up in ("COMMIT", "ROLLBACK"):
+            if up == "COMMIT":
+                self._conn.commit()
+            else:
+                self._conn.rollback()
+            self._conn.autocommit = True
+            cur = self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+            return PgCursorWrapper(cur)
+
+        cur = self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        lastrowid = None
+        needs_returning = (
+            up.startswith("INSERT INTO ")
+            and "ON CONFLICT" not in up
+            and "RETURNING " not in up
+            and not up.startswith("INSERT INTO STORE_SETTINGS")
+            and not up.startswith("INSERT INTO MEDIA_FILES")
+        )
+        if needs_returning:
+            s_ret = s.rstrip(";") + " RETURNING id"
+            cur.execute(s_ret, tuple(params))
+            row = cur.fetchone()
+            if row and "id" in row:
+                lastrowid = row["id"]
+        else:
+            cur.execute(s, tuple(params))
+        return PgCursorWrapper(cur, lastrowid=lastrowid)
+
+    def executescript(self, script: str):
+        cur = self._conn.cursor()
+        for stmt in script.split(";"):
+            st = stmt.strip()
+            if st:
+                cur.execute(st)
+
+    def close(self):
+        self._conn.close()
+
+
+def is_postgres() -> bool:
+    return bool(DATABASE_URL and psycopg2 is not None and DATABASE_URL.startswith(("postgres://", "postgresql://")))
+
+
+def get_db():
+    if is_postgres():
+        pg = psycopg2.connect(DATABASE_URL)
+        return PgConnWrapper(pg)
     conn = sqlite3.connect(DB_PATH, timeout=15.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
@@ -147,8 +269,7 @@ def init_db() -> None:
     os.makedirs(UPLOADS_DIR, exist_ok=True)
     conn = get_db()
     try:
-        conn.executescript(
-            """
+        ddl = """
             CREATE TABLE IF NOT EXISTS admin_users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 username TEXT UNIQUE NOT NULL,
@@ -236,6 +357,7 @@ def init_db() -> None:
                 quantity INTEGER NOT NULL,
                 line_total_kzt INTEGER NOT NULL,
                 selected_size TEXT NOT NULL DEFAULT '',
+                selected_packaging TEXT NOT NULL DEFAULT '',
                 is_preorder INTEGER NOT NULL DEFAULT 0
             );
 
@@ -252,13 +374,22 @@ def init_db() -> None:
                 message TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
-            """
-        )
 
-        
+            CREATE TABLE IF NOT EXISTS media_files (
+                filename TEXT PRIMARY KEY,
+                content_type TEXT NOT NULL,
+                data_b64 TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            """
+        if is_postgres():
+            ddl = ddl.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+        conn.executescript(ddl)
+
         for col_sql in [
             "ALTER TABLE products ADD COLUMN sizes TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE order_items ADD COLUMN selected_size TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE order_items ADD COLUMN selected_packaging TEXT NOT NULL DEFAULT ''",
         ]:
             try:
                 conn.execute(col_sql)
@@ -305,6 +436,7 @@ def init_db() -> None:
             "bg_music_enabled": "1",
             "bg_music_title": "BLANKO® — Late Night Slide",
             "bg_music_url": "/uploads/blanko-theme.mp3",
+            "packaging_options": json.dumps(DEFAULT_PACKAGING_OPTIONS, ensure_ascii=False),
             "telegram_bot_token": os.environ.get("TELEGRAM_BOT_TOKEN", ""),
             "telegram_chat_id": os.environ.get("TELEGRAM_CHAT_ID", ""),
         }
@@ -315,9 +447,12 @@ def init_db() -> None:
                 (k, v, now),
             )
 
-        # Seed categories if empty
+        seed_flag = conn.execute("SELECT value FROM store_settings WHERE key = 'initial_seed_done'").fetchone()
+        already_seeded = bool(seed_flag and seed_flag["value"] == "1")
+
+        # Seed categories if empty and never seeded before
         cat_count = conn.execute("SELECT COUNT(*) AS c FROM categories").fetchone()["c"]
-        if cat_count == 0:
+        if cat_count == 0 and not already_seeded:
             cats = [
                 ("calendars", "Календари", "Calendars", "/uploads/drake-calendar.jpg", 1),
                 ("apparel", "Одежда", "Apparel", "/uploads/travis-hoodie.jpg", 2),
@@ -331,9 +466,9 @@ def init_db() -> None:
                     (slug, n_ru, n_en, img, order, now),
                 )
 
-        # Seed products if empty
+        # Seed products if empty and never seeded before
         prod_count = conn.execute("SELECT COUNT(*) AS c FROM products").fetchone()["c"]
-        if prod_count == 0:
+        if prod_count == 0 and not already_seeded:
             cat_map = {r["slug"]: r["id"] for r in conn.execute("SELECT id, slug FROM categories").fetchall()}
             products = [
                 (
@@ -441,6 +576,10 @@ def init_db() -> None:
 
         conn.execute("UPDATE products SET sizes = 'S, M, L, XL' WHERE slug IN ('travis-scott-utopia-heavy-hoodie', 'kanye-west-archival-tee') AND sizes = ''")
 
+        conn.execute(
+            "INSERT OR IGNORE INTO store_settings (key, value, updated_at) VALUES (?, ?, ?)",
+            ("initial_seed_done", "1", now),
+        )
     finally:
         conn.close()
 
@@ -515,10 +654,20 @@ def row_to_product(row: sqlite3.Row, rate: float) -> dict:
     return d
 
 
+PACKAGING_LABELS_EN = {
+    "standard": "Standard Packaging",
+    "bag": "Branded Bag BLANKO®",
+    "box_bag": "Box + Bag BLANKO®",
+}
+
+
 def format_instagram_message(order: dict, items: list[dict], lang: str = "ru") -> str:
     lines_items = []
     for it in items:
-        sz = f" [{it['selected_size']}]" if it.get('selected_size') else ""
+        pkg_map = PACKAGING_LABELS_RU if lang == "ru" else PACKAGING_LABELS_EN
+        pkg_lbl = pkg_map.get(it.get("selected_packaging", ""), "")
+        opts = ", ".join([x for x in [it.get("selected_size", ""), pkg_lbl] if x])
+        sz = f" [{opts}]" if opts else ""
         name = (it["product_name_ru"] if lang == "ru" else it["product_name_en"]) + sz
         if lang == "ru":
             lines_items.append(f"{name} × {it['quantity']} ({it['line_total_kzt']:,} KZT)".replace(",", " "))
@@ -559,7 +708,9 @@ def send_telegram_order_alert(settings: dict[str, str], order: dict, items: list
         return
     lines = [f"🖤 НОВЫЙ ЗАКАЗ #{order['order_number']}"]
     for it in items:
-        sz = f" ({it['selected_size']})" if it.get("selected_size") else ""
+        pkg_lbl = PACKAGING_LABELS_RU.get(it.get("selected_packaging", ""), "")
+        opts = ", ".join([x for x in [it.get("selected_size", ""), pkg_lbl] if x])
+        sz = f" ({opts})" if opts else ""
         lines.append(f"• {it['product_name_ru']}{sz} × {it['quantity']} — {it['line_total_kzt']} KZT")
     lines.append(f"Итого: {order['total_kzt']} KZT (≈ ${order['total_usd_approx']})")
     lines.append(f"Клиент: {order['customer_name']}")
@@ -569,6 +720,27 @@ def send_telegram_order_alert(settings: dict[str, str], order: dict, items: list
     if order.get("customer_comment"):
         lines.append(f"Комментарий: {order['customer_comment']}")
     text = "\n".join(lines)
+    def _post():
+        try:
+            payload = json.dumps({"chat_id": chat_id, "text": text}).encode("utf-8")
+            req = urllib.request.Request(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(req, timeout=5).read()
+        except Exception:
+            pass
+    threading.Thread(target=_post, daemon=True).start()
+
+
+def send_telegram_contact_alert(settings: dict[str, str], name: str, contact: str, message: str) -> None:
+    token = (settings.get("telegram_bot_token") or "").strip()
+    chat_id = (settings.get("telegram_chat_id") or "").strip()
+    if not token or not chat_id:
+        return
+    text = f"📩 НОВОЕ СООБЩЕНИЕ / ЖАЛОБА\nОт: {name}\nКонтакт: {contact}\nТекст: {message}"
     def _post():
         try:
             payload = json.dumps({"chat_id": chat_id, "text": text}).encode("utf-8")
@@ -650,6 +822,23 @@ class BlankoHandler(BaseHTTPRequestHandler):
             if candidate.startswith(PUBLIC_DIR) and os.path.isfile(candidate):
                 self.serve_file(candidate)
                 return
+            if rel.startswith("uploads/"):
+                fname = os.path.basename(rel)
+                conn = get_db()
+                try:
+                    row = conn.execute("SELECT content_type, data_b64 FROM media_files WHERE filename = ?", (fname,)).fetchone()
+                    if row:
+                        raw_bytes = base64.b64decode(row["data_b64"])
+                        try:
+                            os.makedirs(UPLOADS_DIR, exist_ok=True)
+                            with open(os.path.join(UPLOADS_DIR, fname), "wb") as f:
+                                f.write(raw_bytes)
+                        except Exception:
+                            pass
+                        self.serve_bytes(raw_bytes, row["content_type"], is_upload=True)
+                        return
+                finally:
+                    conn.close()
 
         # SPA fallback to index.html for all 9 client-side routes
         index_path = os.path.join(PUBLIC_DIR, "index.html")
@@ -664,14 +853,41 @@ class BlankoHandler(BaseHTTPRequestHandler):
             ctype = "application/octet-stream"
         with open(filepath, "rb") as f:
             content = f.read()
+        self.serve_bytes(content, ctype, is_upload=("/uploads/" in filepath))
+
+    def serve_bytes(self, content: bytes, ctype: str, is_upload: bool = False) -> None:
+        total = len(content)
+        range_hdr = self.headers.get("Range")
+        if range_hdr and range_hdr.startswith("bytes="):
+            try:
+                spec = range_hdr[6:].split(",")[0].strip()
+                start_s, end_s = spec.split("-", 1)
+                start = int(start_s) if start_s else 0
+                end = int(end_s) if end_s else total - 1
+                if start < 0 or end >= total or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{total}")
+                    self.end_headers()
+                    return
+                chunk = content[start:end + 1]
+                self.send_response(206)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Cache-Control", "public, max-age=86400" if is_upload else "no-cache")
+                self.end_headers()
+                self.wfile.write(chunk)
+                return
+            except Exception:
+                pass
         self.send_response(200)
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Content-Length", str(total))
+        self.send_header("Accept-Ranges", "bytes")
         self.send_header("X-Content-Type-Options", "nosniff")
-        if "/uploads/" in filepath:
-            self.send_header("Cache-Control", "public, max-age=86400")
-        else:
-            self.send_header("Cache-Control", "no-cache")
+        self.send_header("Cache-Control", "public, max-age=86400" if is_upload else "no-cache")
         self.end_headers()
         self.wfile.write(content)
 
@@ -719,6 +935,7 @@ class BlankoHandler(BaseHTTPRequestHandler):
                     ]
                 }
                 public_settings["exchange_rate_kzt_per_usd"] = rate
+                public_settings["packaging_options"] = get_packaging_options(settings)
                 self.send_json(200, {
                     "settings": public_settings,
                     "categories": cats,
@@ -752,7 +969,7 @@ class BlankoHandler(BaseHTTPRequestHandler):
                 q = (qs.get("q") or [""])[0].strip()
                 if q:
                     like = f"%{q}%"
-                    where.append("(p.name_ru LIKE ? OR p.name_en LIKE ? OR p.artist LIKE ? OR p.description_ru LIKE ? OR p.description_en LIKE ?)")
+                    where.append("(LOWER(p.name_ru) LIKE LOWER(?) OR LOWER(p.name_en) LIKE LOWER(?) OR LOWER(p.artist) LIKE LOWER(?) OR LOWER(p.description_ru) LIKE LOWER(?) OR LOWER(p.description_en) LIKE LOWER(?))")
                     params.extend([like, like, like, like, like])
 
                 sort = (qs.get("sort") or ["newest"])[0]
@@ -914,7 +1131,7 @@ class BlankoHandler(BaseHTTPRequestHandler):
                 q = (qs.get("q") or [""])[0].strip()
                 if q:
                     like = f"%{q}%"
-                    where.append("(order_number LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ? OR customer_instagram LIKE ?)")
+                    where.append("(LOWER(order_number) LIKE LOWER(?) OR LOWER(customer_name) LIKE LOWER(?) OR LOWER(customer_phone) LIKE LOWER(?) OR LOWER(customer_instagram) LIKE LOWER(?))")
                     params.extend([like, like, like, like])
                 status = (qs.get("status") or [""])[0].strip()
                 if status and status != "ALL":
@@ -939,6 +1156,16 @@ class BlankoHandler(BaseHTTPRequestHandler):
                 if not self.require_admin():
                     return
                 self.send_json(200, {"settings": get_settings_dict(conn)})
+                return
+
+            if path == "/api/admin/messages":
+                if not self.require_admin():
+                    return
+                msgs = [
+                    dict(r)
+                    for r in conn.execute("SELECT * FROM contact_messages ORDER BY id DESC").fetchall()
+                ]
+                self.send_json(200, {"messages": msgs})
                 return
 
             self.send_json(404, {"error": "API endpoint not found"})
@@ -973,6 +1200,7 @@ class BlankoHandler(BaseHTTPRequestHandler):
                     pid = int(entry.get("product_id", 0))
                     qty = max(1, min(99, int(entry.get("quantity", 1))))
                     sel_size = sanitize_text(entry.get("selected_size", ""), 30)
+                    sel_pkg = normalize_packaging(entry.get("selected_packaging", ""))
                     row = conn.execute("SELECT * FROM products WHERE id = ? AND is_published = 1", (pid,)).fetchone()
                     if not row:
                         errors.append({"product_id": pid, "reason": "unavailable"})
@@ -981,7 +1209,14 @@ class BlankoHandler(BaseHTTPRequestHandler):
                     if prod["is_sold_out"] or not prod["allow_purchase"]:
                         errors.append({"product_id": pid, "reason": "sold_out"})
                         continue
-                    line_total = prod["price_kzt"] * qty
+                    pkg_map = {x["code"]: x for x in get_packaging_options(settings)}
+                    pkg_opt = pkg_map.get(sel_pkg, pkg_map.get("standard", {"price_kzt": 0, "in_stock": True}))
+                    if not pkg_opt.get("in_stock", True):
+                        errors.append({"product_id": pid, "reason": "packaging_sold_out"})
+                        continue
+                    pkg_fee = max(0, int(pkg_opt.get("price_kzt") or 0))
+                    eff_unit_kzt = prod["price_kzt"] + pkg_fee
+                    line_total = eff_unit_kzt * qty
                     subtotal_kzt += line_total
                     validated.append({
                         "product_id": prod["id"],
@@ -990,10 +1225,12 @@ class BlankoHandler(BaseHTTPRequestHandler):
                         "name_en": prod["name_en"],
                         "artist": prod["artist"],
                         "image": prod["images"][0] if prod["images"] else "",
-                        "unit_price_kzt": prod["price_kzt"],
-                        "unit_price_usd_approx": prod["price_usd_approx"],
+                        "unit_price_kzt": eff_unit_kzt,
+                        "unit_price_usd_approx": round(eff_unit_kzt / rate, 2) if rate > 0 else 0.0,
+                        "packaging_fee_kzt": pkg_fee,
                         "quantity": qty,
                         "selected_size": sel_size,
+                        "selected_packaging": sel_pkg,
                         "line_total_kzt": line_total,
                         "is_preorder": prod["is_preorder"],
                         "preorder_release_date": prod["preorder_release_date"],
@@ -1067,6 +1304,7 @@ class BlankoHandler(BaseHTTPRequestHandler):
                         pid = int(entry.get("product_id", 0))
                         qty = int(entry.get("quantity", 0))
                         sel_size = sanitize_text(entry.get("selected_size", ""), 30)
+                        sel_pkg = normalize_packaging(entry.get("selected_packaging", ""))
                         if qty < 1 or qty > 99:
                             raise ValueError("Invalid quantity")
                         row = conn.execute("SELECT * FROM products WHERE id = ? AND is_published = 1", (pid,)).fetchone()
@@ -1075,7 +1313,12 @@ class BlankoHandler(BaseHTTPRequestHandler):
                         if row["is_sold_out"] or not row["allow_purchase"]:
                             raise ValueError(f"Product '{row['name_en']}' is sold out or unavailable for purchase")
 
-                        unit_price = int(row["price_kzt"])
+                        pkg_map = {x["code"]: x for x in get_packaging_options(settings)}
+                        pkg_opt = pkg_map.get(sel_pkg, pkg_map.get("standard", {"price_kzt": 0, "in_stock": True}))
+                        if not pkg_opt.get("in_stock", True):
+                            raise ValueError("Selected packaging is sold out")
+                        pkg_fee = max(0, int(pkg_opt.get("price_kzt") or 0))
+                        unit_price = int(row["price_kzt"]) + pkg_fee
                         line_total = unit_price * qty
                         subtotal_kzt += line_total
                         verified_items.append({
@@ -1086,6 +1329,7 @@ class BlankoHandler(BaseHTTPRequestHandler):
                             "unit_price_kzt": unit_price,
                             "quantity": qty,
                             "selected_size": sel_size,
+                            "selected_packaging": sel_pkg,
                             "line_total_kzt": line_total,
                             "is_preorder": int(row["is_preorder"]),
                         })
@@ -1129,12 +1373,12 @@ class BlankoHandler(BaseHTTPRequestHandler):
                             """
                             INSERT INTO order_items (
                                 order_id, product_id, product_name_ru, product_name_en,
-                                artist, unit_price_kzt, quantity, line_total_kzt, selected_size, is_preorder
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                artist, unit_price_kzt, quantity, line_total_kzt, selected_size, selected_packaging, is_preorder
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 order_id, it["product_id"], it["product_name_ru"], it["product_name_en"],
-                                it["artist"], it["unit_price_kzt"], it["quantity"], it["line_total_kzt"], it.get("selected_size", ""), it["is_preorder"],
+                                it["artist"], it["unit_price_kzt"], it["quantity"], it["line_total_kzt"], it.get("selected_size", ""), it.get("selected_packaging", "standard"), it["is_preorder"],
                             ),
                         )
 
@@ -1172,6 +1416,7 @@ class BlankoHandler(BaseHTTPRequestHandler):
                     "INSERT INTO contact_messages (name, contact, message, created_at) VALUES (?, ?, ?, ?)",
                     (name, contact, message, utc_now_iso()),
                 )
+                send_telegram_contact_alert(get_settings_dict(conn), name, contact, message)
                 self.send_json(201, {"ok": True})
                 return
 
@@ -1202,6 +1447,105 @@ class BlankoHandler(BaseHTTPRequestHandler):
             if path == "/api/admin/logout":
                 cookie = "blanko_admin_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
                 self.send_json(200, {"ok": True}, {"Set-Cookie": cookie})
+                return
+
+            # 4b. Admin Create Manual Order (for direct Instagram DM orders)
+            if path == "/api/admin/orders":
+                if not self.require_admin():
+                    return
+                cust_name = sanitize_text(body.get("customer_name", ""), 120)
+                cust_phone = sanitize_text(body.get("customer_phone", ""), 40)
+                cust_ig = sanitize_text(body.get("customer_instagram", ""), 60).lstrip("@")
+                delivery_addr = sanitize_text(body.get("delivery_address", ""), 300)
+                comment = sanitize_text(body.get("customer_comment", ""), 500)
+                status = body.get("status", "NEW")
+                if status not in ORDER_STATUSES:
+                    status = "NEW"
+                if len(cust_name) < 2 or not cust_ig:
+                    self.send_json(400, {"error": "Customer name and Instagram are required"})
+                    return
+
+                pid = int(body.get("product_id") or 0)
+                qty = max(1, min(99, int(body.get("quantity") or 1)))
+                sel_size = sanitize_text(body.get("selected_size", ""), 30)
+                sel_pkg = normalize_packaging(body.get("selected_packaging", ""))
+                custom_name = sanitize_text(body.get("custom_item_name", ""), 160)
+                custom_price = max(0, int(body.get("custom_price_kzt") or 0))
+
+                settings = get_settings_dict(conn)
+                rate = get_effective_rate(settings)
+                if pid > 0:
+                    prod_row = conn.execute("SELECT * FROM products WHERE id = ?", (pid,)).fetchone()
+                    if not prod_row:
+                        self.send_json(404, {"error": "Product not found"})
+                        return
+                    prod = row_to_product(prod_row, rate)
+                    p_name_ru, p_name_en, artist = prod["name_ru"], prod["name_en"], prod["artist"]
+                    pkg_map = {x["code"]: x for x in get_packaging_options(settings)}
+                    pkg_opt = pkg_map.get(sel_pkg, {"price_kzt": 0})
+                    unit_kzt = prod["price_kzt"] + max(0, int(pkg_opt.get("price_kzt") or 0))
+                    is_pre = 1 if prod["is_preorder"] else 0
+                elif custom_name and custom_price > 0:
+                    p_name_ru, p_name_en, artist = custom_name, custom_name, "BLANKO®"
+                    unit_kzt = custom_price
+                    is_pre = 0
+                    pid = None
+                else:
+                    self.send_json(400, {"error": "Select a product or provide custom item name & price"})
+                    return
+
+                line_total = unit_kzt * qty
+                fee_kzt = int(settings.get("courier_fee_kzt") or 0)
+                neg = 1 if settings.get("courier_negotiated", "1") == "1" else 0
+                total_kzt = line_total + (0 if neg else fee_kzt)
+                total_usd = round(total_kzt / rate, 2)
+                now = utc_now_iso()
+
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    c_cur = conn.execute(
+                        "INSERT INTO customers (full_name, phone, instagram, created_at) VALUES (?, ?, ?, ?)",
+                        (cust_name, cust_phone or "-", cust_ig, now),
+                    )
+                    cust_id = c_cur.lastrowid
+                    max_row = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM orders").fetchone()
+                    next_num = int(max_row["m"]) + 1
+                    order_number = f"BLK-{next_num:04d}"
+                    if conn.execute("SELECT id FROM orders WHERE order_number = ?", (order_number,)).fetchone():
+                        order_number = f"BLK-{next_num:04d}-{secrets.token_hex(2).upper()}"
+                    o_cur = conn.execute(
+                        """
+                        INSERT INTO orders (
+                            order_number, customer_id, customer_name, customer_phone, customer_instagram,
+                            delivery_method, delivery_address, customer_comment,
+                            subtotal_kzt, delivery_fee_kzt, delivery_negotiated, total_kzt,
+                            exchange_rate_kzt_per_usd, total_usd_approx, status, internal_notes,
+                            created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, 'courier', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Manual Instagram DM order', ?, ?)
+                        """,
+                        (
+                            order_number, cust_id, cust_name, cust_phone or "-", cust_ig,
+                            delivery_addr, comment,
+                            line_total, 0 if neg else fee_kzt, neg, total_kzt,
+                            rate, total_usd, status, now, now,
+                        ),
+                    )
+                    order_id = o_cur.lastrowid
+                    conn.execute(
+                        """
+                        INSERT INTO order_items (
+                            order_id, product_id, product_name_ru, product_name_en, artist,
+                            unit_price_kzt, quantity, line_total_kzt, selected_size, selected_packaging, is_preorder
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (order_id, pid, p_name_ru, p_name_en, artist, unit_kzt, qty, line_total, sel_size, sel_pkg, is_pre),
+                    )
+                    conn.execute("COMMIT")
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+
+                self.send_json(201, {"ok": True, "order_number": order_number})
                 return
 
             # 5. Admin Create Product
@@ -1400,7 +1744,7 @@ class BlankoHandler(BaseHTTPRequestHandler):
                     "courier_fee_kzt", "courier_negotiated", "default_language",
                     "hero_headline_ru", "hero_headline_en", "hero_subheadline_ru", "hero_subheadline_en",
                     "hero_image_url", "promo_banner_active", "promo_banner_ru", "promo_banner_kz", "promo_banner_en",
-                    "homepage_about_ru", "homepage_about_en", "featured_product_ids", "telegram_bot_token", "telegram_chat_id", "bg_music_enabled", "bg_music_title", "bg_music_url",
+                    "homepage_about_ru", "homepage_about_en", "featured_product_ids", "telegram_bot_token", "telegram_chat_id", "bg_music_enabled", "bg_music_title", "bg_music_url", "packaging_options",
                 }
                 for k, v in body.items():
                     if k in allowed_keys:
@@ -1436,6 +1780,18 @@ class BlankoHandler(BaseHTTPRequestHandler):
                 self.send_json(200, {"ok": True})
                 return
 
+            if path.startswith("/api/admin/orders/"):
+                oid = int(path[len("/api/admin/orders/"):].strip("/"))
+                conn.execute("DELETE FROM orders WHERE id = ?", (oid,))
+                self.send_json(200, {"ok": True})
+                return
+
+            if path.startswith("/api/admin/messages/"):
+                mid = int(path[len("/api/admin/messages/"):].strip("/"))
+                conn.execute("DELETE FROM contact_messages WHERE id = ?", (mid,))
+                self.send_json(200, {"ok": True})
+                return
+
             self.send_json(404, {"error": "API endpoint not found"})
         finally:
             conn.close()
@@ -1466,8 +1822,20 @@ class BlankoHandler(BaseHTTPRequestHandler):
                 safe_name = f"upload-{int(time.time())}-{secrets.token_hex(4)}{ext}"
                 out_path = os.path.join(UPLOADS_DIR, safe_name)
                 payload = part.get_payload(decode=True)
+                os.makedirs(UPLOADS_DIR, exist_ok=True)
                 with open(out_path, "wb") as f:
                     f.write(payload)
+                guessed_ct, _ = mimetypes.guess_type(safe_name)
+                if not guessed_ct:
+                    guessed_ct = "application/octet-stream"
+                conn = get_db()
+                try:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO media_files (filename, content_type, data_b64, created_at) VALUES (?, ?, ?, ?)",
+                        (safe_name, guessed_ct, base64.b64encode(payload).decode("ascii"), utc_now_iso()),
+                    )
+                finally:
+                    conn.close()
                 self.send_json(201, {"url": f"/uploads/{safe_name}"})
                 return
             self.send_json(400, {"error": "No file field found"})

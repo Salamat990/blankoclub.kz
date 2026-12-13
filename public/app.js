@@ -126,17 +126,40 @@
     if (el) el.textContent = String(cartCount());
   }
 
-  function addToCart(product, qty = 1, selectedSize = "") {
+  function getPackagingOptions() {
+    const raw = state.storefront && state.storefront.settings && state.storefront.settings.packaging_options;
+    if (Array.isArray(raw) && raw.length) return raw;
+    if (typeof raw === "string" && raw.trim()) {
+      try { const p = JSON.parse(raw); if (Array.isArray(p) && p.length) return p; } catch (_) {}
+    }
+    return [
+      { code: "standard", name_ru: "Стандарт", name_kz: "Стандарт", name_en: "Standard", price_kzt: 0, image_url: "", in_stock: true },
+      { code: "bag", name_ru: "Фирменный пакет", name_kz: "Фирмалық пакет", name_en: "Branded Bag", price_kzt: 1500, image_url: "/uploads/pkg-bag.jpg", in_stock: true },
+      { code: "box_bag", name_ru: "Коробка + пакет BLANKO®", name_kz: "Қорап + пакет BLANKO®", name_en: "Box + Bag BLANKO®", price_kzt: 3500, image_url: "/uploads/pkg-box-bag.jpg", in_stock: true },
+    ];
+  }
+
+  function pkgLabel(code) {
+    const opts = getPackagingOptions();
+    const opt = opts.find((x) => x.code === code) || opts[0];
+    if (!opt) return t("pkg_standard");
+    const nm = state.lang === "kz" ? (opt.name_kz || opt.name_ru) : state.lang === "en" ? (opt.name_en || opt.name_ru) : opt.name_ru;
+    const fee = Number(opt.price_kzt || 0);
+    return fee > 0 ? `${nm} (+${fmtKZT(fee)})` : nm;
+  }
+
+  function addToCart(product, qty = 1, selectedSize = "", selectedPackaging = "standard") {
     if (!product.allow_purchase || product.is_sold_out) {
       toast(t("badge_unavailable"), true);
       return;
     }
     const sz = selectedSize || ((product.sizes_list && product.sizes_list[0]) || "");
-    const existing = state.cart.find((c) => c.product_id === product.id && (c.selected_size || "") === sz);
+    const pkg = selectedPackaging || "standard";
+    const existing = state.cart.find((c) => c.product_id === product.id && (c.selected_size || "") === sz && (c.selected_packaging || "standard") === pkg);
     if (existing) {
       existing.quantity = Math.min(99, existing.quantity + qty);
     } else {
-      state.cart.push({ product_id: product.id, quantity: Math.max(1, Math.min(99, qty)), selected_size: sz });
+      state.cart.push({ product_id: product.id, quantity: Math.max(1, Math.min(99, qty)), selected_size: sz, selected_packaging: pkg });
     }
     saveCart();
     toast(t("pdp_added"));
@@ -201,6 +224,7 @@ return `
               <div class="brand-logo" style="margin-bottom:14px">${esc(s.store_name || "BLANKO®")}</div>
               <p style="color:var(--text-sec);font-size:13px;max-width:340px">${t("footer_tagline")}</p>
               <p style="color:var(--text-sec);font-size:12px;margin-top:12px">${esc(state.lang === "ru" ? s.contact_address_ru : s.contact_address_en)}</p>
+              ${s.contact_phone ? `<p style="color:var(--text-sec);font-size:12px;margin-top:6px">${esc(s.contact_phone)}</p>` : ""}
             </div>
             <div>
               <div class="footer-heading">${t("footer_nav")}</div>
@@ -279,17 +303,82 @@ return `
     }
     if (window.__blankoAudioSrc !== s.bg_music_url) {
       window.__blankoAudioSrc = s.bg_music_url;
+      try { window.__blankoAudio.pause(); } catch (_) {}
+      window.__blankoAudioPlaying = false;
       window.__blankoAudio.src = s.bg_music_url;
+      try { window.__blankoAudio.load(); } catch (_) {}
     }
     const playing = !!window.__blankoAudioPlaying;
     return `
-      <div class="music-player" id="blanko-music-player">
+      <div class="music-player ${playing ? "is-playing" : ""}" id="blanko-music-player">
         <button type="button" class="music-toggle-btn ${playing ? "playing" : ""}" id="music-toggle-btn" aria-label="Toggle music">
           ${playing ? "❚❚" : "▶"}
         </button>
+        <div class="music-eq" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
         <span class="music-title">${esc(s.bg_music_title || "BLANKO® SOUND")}</span>
       </div>
     `;
+  }
+
+  function initScrollReveals() {
+    const targets = Array.from(document.querySelectorAll(".product-card, .cat-card, .editorial-block, .section-header, .summary-card"));
+    if (!targets.length) return;
+    targets.forEach((el, idx) => {
+      el.classList.add("reveal-item");
+      el.style.transitionDelay = `${(idx % 4) * 70}ms`;
+    });
+    if ("IntersectionObserver" in window) {
+      const io = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add("is-revealed");
+            io.unobserve(entry.target);
+          }
+        });
+      }, { threshold: 0.08, rootMargin: "0px 0px -24px 0px" });
+      targets.forEach((el) => io.observe(el));
+      setTimeout(() => {
+        targets.forEach((el) => {
+          const r = el.getBoundingClientRect();
+          if (r.top < window.innerHeight + 80) el.classList.add("is-revealed");
+        });
+      }, 120);
+    } else {
+      targets.forEach((el) => el.classList.add("is-revealed"));
+    }
+  }
+
+  function initDesktopCursorAndParallax() {
+    if (window.__blankoMotionBound) return;
+    window.__blankoMotionBound = true;
+    const cursor = document.getElementById("blanko-cursor");
+    if (cursor && window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
+      let cx = -100, cy = -100, tx = -100, ty = -100;
+      document.addEventListener("mousemove", (e) => {
+        tx = e.clientX;
+        ty = e.clientY;
+        cursor.classList.add("is-visible");
+        const target = e.target;
+        const isCard = target && target.closest(".product-card, .cat-card");
+        const isLink = target && target.closest("a, button, select, input");
+        cursor.classList.toggle("is-card", Boolean(isCard));
+        cursor.classList.toggle("is-link", Boolean(!isCard && isLink));
+      });
+      document.addEventListener("mouseleave", () => cursor.classList.remove("is-visible"));
+      (function loop() {
+        cx += (tx - cx) * 0.22;
+        cy += (ty - cy) * 0.22;
+        cursor.style.left = cx + "px";
+        cursor.style.top = cy + "px";
+        requestAnimationFrame(loop);
+      })();
+    }
+    window.addEventListener("scroll", () => {
+      const heroMedia = document.querySelector(".hero-media");
+      if (heroMedia && window.scrollY < window.innerHeight) {
+        heroMedia.style.transform = `translateY(${Math.round(window.scrollY * 0.14)}px)`;
+      }
+    }, { passive: true });
   }
 
   function renderShell(mainHtml) {
@@ -340,6 +429,7 @@ return `
       if (e.target.closest("#music-toggle-btn")) {
         const audio = window.__blankoAudio;
         const btn = document.getElementById("music-toggle-btn");
+        const playerEl = document.getElementById("blanko-music-player");
         if (audio) {
           if (audio.paused) {
             audio.play().then(() => {
@@ -404,6 +494,23 @@ return `
           </div>
         </div>
       </section>
+
+      <div class="editorial-ticker" aria-hidden="true">
+        <div class="editorial-ticker-track">
+          <span>BLANKO® ALMATY</span><span>·</span>
+          <span>MUSIC IS CULTURE</span><span>·</span>
+          <span>ARCHIVAL MERCH &amp; VINYL</span><span>·</span>
+          <span>DELIVERY ONLY</span><span>·</span>
+          <span>BLANKO® ALMATY</span><span>·</span>
+          <span>MUSIC IS CULTURE</span><span>·</span>
+          <span>ARCHIVAL MERCH &amp; VINYL</span><span>·</span>
+          <span>DELIVERY ONLY</span><span>·</span>
+          <span>BLANKO® ALMATY</span><span>·</span>
+          <span>MUSIC IS CULTURE</span><span>·</span>
+          <span>ARCHIVAL MERCH &amp; VINYL</span><span>·</span>
+          <span>DELIVERY ONLY</span><span>·</span>
+        </div>
+      </div>
 
       <section class="section">
         <div class="container">
@@ -659,6 +766,24 @@ return `
                   ${p.sizes_list.map((sz, i) => `<button type="button" class="size-btn ${i === 0 ? "active" : ""}" data-size="${esc(sz)}">${esc(sz)}</button>`).join("")}
                 </div>
               ` : ""}
+              <div class="field-label" style="margin-bottom:8px">${t("pkg_label")}</div>
+              <div class="pkg-grid" id="pdp-pkg-grid">
+                ${getPackagingOptions().map((opt, idx) => {
+                  const nm = state.lang === "kz" ? (opt.name_kz || opt.name_ru) : state.lang === "en" ? (opt.name_en || opt.name_ru) : opt.name_ru;
+                  const fee = Number(opt.price_kzt || 0);
+                  const inStk = opt.in_stock !== false;
+                  return `
+                    <button type="button" class="pkg-card-btn ${idx === 0 && inStk ? "active" : ""} ${!inStk ? "is-sold-out" : ""}" data-pkg="${esc(opt.code)}" data-fee="${fee}" ${!inStk ? "disabled" : ""}>
+                      <div class="pkg-thumb">${opt.image_url ? `<img src="${esc(opt.image_url)}" alt="${esc(nm)}" />` : "—"}</div>
+                      <div class="pkg-info">
+                        <div class="pkg-name">${esc(nm)}</div>
+                        <div class="pkg-price">${fee > 0 ? `+${fmtKZT(fee)}` : "0 ₸"}</div>
+                      </div>
+                      ${!inStk ? `<span class="pkg-soldout-tag">SOLD OUT</span>` : ""}
+                    </button>
+                  `;
+                }).join("")}
+              </div>
 
               <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
                 <div class="qty-box">
@@ -702,6 +827,22 @@ return `
 
     let qty = 1;
     let selectedSize = (p.sizes_list && p.sizes_list[0]) || "";
+    let selectedPackaging = (getPackagingOptions().find((x) => x.in_stock !== false) || { code: "standard" }).code;
+    document.querySelectorAll("#pdp-pkg-grid .pkg-card-btn").forEach((pb) => {
+      pb.addEventListener("click", () => {
+        if (pb.disabled) return;
+        selectedPackaging = pb.getAttribute("data-pkg") || "standard";
+        const fee = Number(pb.getAttribute("data-fee") || 0);
+        document.querySelectorAll("#pdp-pkg-grid .pkg-card-btn").forEach((x) => x.classList.remove("active"));
+        pb.classList.add("active");
+        const priceEl = document.getElementById("pdp-price-display");
+        if (priceEl) {
+          const newKzt = p.price_kzt + fee;
+          const rate = (state.storefront && state.storefront.settings && state.storefront.settings.exchange_rate_kzt_per_usd) || 495;
+          priceEl.innerHTML = `${fmtKZT(newKzt)} <span style="color:var(--text-sec);font-size:15px">(${fmtUSD(newKzt / rate)})</span>`;
+        }
+      });
+    });
     document.querySelectorAll("#pdp-size-grid .size-btn").forEach((sb) => {
       sb.addEventListener("click", () => {
         selectedSize = sb.getAttribute("data-size");
@@ -718,7 +859,7 @@ return `
       qty = Math.min(99, qty + 1);
       qtyEl.textContent = String(qty);
     });
-    document.getElementById("pdp-add-btn").addEventListener("click", () => addToCart(p, qty, selectedSize));
+    document.getElementById("pdp-add-btn").addEventListener("click", () => addToCart(p, qty, selectedSize, selectedPackaging));
     document.querySelectorAll(".pdp-thumb").forEach((th) => {
       th.addEventListener("click", () => {
         document.getElementById("pdp-main-img").src = th.getAttribute("data-img");
@@ -749,7 +890,7 @@ return `
     });
 
     // Sync local cart with server-verified available items
-    state.cart = validated.items.map((it) => ({ product_id: it.product_id, quantity: it.quantity, selected_size: it.selected_size || "" }));
+    state.cart = validated.items.map((it) => ({ product_id: it.product_id, quantity: it.quantity, selected_size: it.selected_size || "", selected_packaging: it.selected_packaging || "standard" }));
     saveCart();
 
     if (validated.items.length === 0) {
@@ -769,19 +910,19 @@ return `
                   <div>
                     <div class="product-artist">${esc(it.artist)}</div>
                     <a href="/product/${esc(it.slug)}" data-nav="/product/${esc(it.slug)}" style="font-size:16px;font-weight:500">
-                      ${esc(state.lang === "ru" ? it.name_ru : it.name_en)} ${it.selected_size ? `<span class="badge" style="margin-left:6px">${esc(it.selected_size)}</span>` : ""}
+                      ${esc(state.lang === "ru" ? it.name_ru : it.name_en)} ${it.selected_size ? `<span class="badge" style="margin-left:6px">${esc(it.selected_size)}</span>` : ""} <span class="badge" style="margin-left:6px">${esc(pkgLabel(it.selected_packaging))}</span>
                     </a>
                     ${it.is_preorder ? `<div style="margin-top:6px"><span class="badge badge-solid">${t("badge_preorder")}</span></div>` : ""}
                     <div style="color:var(--text-sec);font-size:13px;margin-top:6px">${fmtKZT(it.unit_price_kzt)} · ${fmtUSD(it.unit_price_usd_approx)}</div>
                   </div>
                   <div class="cart-item-actions" style="display:flex;flex-direction:column;align-items:flex-end;gap:10px">
                     <div class="qty-box">
-                      <button type="button" class="qty-btn cart-minus" data-pid="${it.product_id}" data-size="${esc(it.selected_size || "")}">−</button>
+                      <button type="button" class="qty-btn cart-minus" data-pid="${it.product_id}" data-size="${esc(it.selected_size || "")}" data-pkg="${esc(it.selected_packaging || "standard")}">−</button>
                       <span class="qty-val">${it.quantity}</span>
-                      <button type="button" class="qty-btn cart-plus" data-pid="${it.product_id}" data-size="${esc(it.selected_size || "")}">+</button>
+                      <button type="button" class="qty-btn cart-plus" data-pid="${it.product_id}" data-size="${esc(it.selected_size || "")}" data-pkg="${esc(it.selected_packaging || "standard")}">+</button>
                     </div>
                     <div style="font-weight:500">${fmtKZT(it.line_total_kzt)}</div>
-                    <button type="button" class="nav-link cart-remove" data-pid="${it.product_id}" data-size="${esc(it.selected_size || "")}" style="font-size:11px">${t("cart_remove")}</button>
+                    <button type="button" class="nav-link cart-remove" data-pid="${it.product_id}" data-size="${esc(it.selected_size || "")}" data-pkg="${esc(it.selected_packaging || "standard")}" style="font-size:11px">${t("cart_remove")}</button>
                   </div>
                 </div>
               `).join("")}
@@ -817,7 +958,8 @@ return `
       b.addEventListener("click", () => {
         const pid = Number(b.getAttribute("data-pid"));
         const sz = b.getAttribute("data-size") || "";
-        const item = state.cart.find((c) => c.product_id === pid && (c.selected_size || "") === sz);
+        const pk = b.getAttribute("data-pkg") || "standard";
+        const item = state.cart.find((c) => c.product_id === pid && (c.selected_size || "") === sz && (c.selected_packaging || "standard") === pk);
         if (item && item.quantity > 1) {
           item.quantity -= 1;
           saveCart();
@@ -829,7 +971,8 @@ return `
       b.addEventListener("click", () => {
         const pid = Number(b.getAttribute("data-pid"));
         const sz = b.getAttribute("data-size") || "";
-        const item = state.cart.find((c) => c.product_id === pid && (c.selected_size || "") === sz);
+        const pk = b.getAttribute("data-pkg") || "standard";
+        const item = state.cart.find((c) => c.product_id === pid && (c.selected_size || "") === sz && (c.selected_packaging || "standard") === pk);
         if (item) {
           item.quantity = Math.min(99, item.quantity + 1);
           saveCart();
@@ -841,7 +984,8 @@ return `
       b.addEventListener("click", () => {
         const pid = Number(b.getAttribute("data-pid"));
         const sz = b.getAttribute("data-size") || "";
-        state.cart = state.cart.filter((c) => !(c.product_id === pid && (c.selected_size || "") === sz));
+        const pk = b.getAttribute("data-pkg") || "standard";
+        state.cart = state.cart.filter((c) => !(c.product_id === pid && (c.selected_size || "") === sz && (c.selected_packaging || "standard") === pk));
         saveCart();
         renderCart();
       });
@@ -917,7 +1061,7 @@ return `
               ${validated.items.map((it) => `
                 <div class="summary-row" style="border-bottom:1px solid var(--border)">
                   <div>
-                    <div>${esc(state.lang === "ru" ? it.name_ru : it.name_en)}${it.selected_size ? ` (${esc(it.selected_size)})` : ""} × ${it.quantity}</div>
+                    <div>${esc(state.lang === "ru" ? it.name_ru : it.name_en)}${it.selected_size ? ` (${esc(it.selected_size)})` : ""} · ${esc(pkgLabel(it.selected_packaging))} × ${it.quantity}</div>
                     ${it.is_preorder ? `<span class="badge" style="margin-top:4px;display:inline-block">${t("badge_preorder")}</span>` : ""}
                   </div>
                   <span style="white-space:nowrap">${fmtKZT(it.line_total_kzt)}</span>
@@ -1038,7 +1182,7 @@ return `
             <div class="field-label" style="margin-bottom:14px">${t("success_summary")}</div>
             ${o.items.map((it) => `
               <div class="summary-row" style="border-bottom:1px solid var(--border)">
-                <span>${esc(state.lang === "ru" ? it.product_name_ru : it.product_name_en)}${it.selected_size ? ` (${esc(it.selected_size)})` : ""} × ${it.quantity}</span>
+                <span>${esc(state.lang === "ru" ? it.product_name_ru : it.product_name_en)}${it.selected_size ? ` (${esc(it.selected_size)})` : ""}${it.selected_packaging ? ` · ${esc(pkgLabel(it.selected_packaging))}` : ""} × ${it.quantity}</span>
                 <span>${fmtKZT(it.line_total_kzt)}</span>
               </div>
             `).join("")}
@@ -1186,12 +1330,13 @@ return `
     }
 
     // Load admin datasets in parallel
-    const [dash, prods, cats, orders, sets] = await Promise.all([
+    const [dash, prods, cats, orders, sets, msgs] = await Promise.all([
       api("/api/admin/dashboard"),
       api("/api/admin/products"),
       api("/api/admin/categories"),
       api("/api/admin/orders"),
       api("/api/admin/settings"),
+      api("/api/admin/messages"),
     ]);
     state.adminData = {
       dashboard: dash,
@@ -1200,6 +1345,7 @@ return `
       orders: orders.orders,
       statuses: orders.statuses,
       settings: sets.settings,
+      messages: msgs.messages || [],
     };
 
     renderAdminView();
@@ -1221,7 +1367,7 @@ return `
         </div>
         <div class="data-table-wrap">
           <table class="data-table">
-            <thead><tr><th>Order</th><th>Customer</th><th>Instagram</th><th>Total</th><th>Status</th><th>Date</th></tr></thead>
+            <thead><tr><th>Order</th><th>Customer</th><th>Instagram</th><th>Total</th><th>Status</th><th>Date</th><th>Actions</th></tr></thead>
             <tbody>
               ${rec.map((o) => `
                 <tr>
@@ -1231,6 +1377,10 @@ return `
                   <td>${fmtKZT(o.total_kzt)}</td>
                   <td><span class="badge">${esc(o.status)}</span></td>
                   <td style="color:var(--text-sec)">${esc(o.created_at.slice(0, 16).replace("T", " "))}</td>
+                  <td style="display:flex;gap:6px;flex-wrap:wrap">
+                    ${o.status !== "PAID" ? `<button type="button" class="btn btn-primary btn-sm ord-quick-paid-btn" data-id="${o.id}">Paid</button>` : ""}
+                    <button type="button" class="btn btn-outline btn-sm ord-del-btn" data-id="${o.id}">Delete</button>
+                  </td>
                 </tr>
               `).join("")}
             </tbody>
@@ -1313,10 +1463,27 @@ return `
         </div>
       `;
     } else if (tab === "orders") {
+      const prodOpts = (state.adminData.products || []).map((p) => `<option value="${p.id}">${esc(p.name_ru)} — ${fmtKZT(p.price_kzt)}</option>`).join("");
       bodyHtml = `
-        <div style="display:flex;gap:12px;margin-bottom:20px;flex-wrap:wrap">
+        <div style="display:flex;gap:12px;margin-bottom:20px;flex-wrap:wrap;align-items:center;justify-content:space-between">
           <input id="ord-search" class="input" style="max-width:320px" placeholder="Search #BLK-, name, phone, @ig..." />
+          <button type="button" id="toggle-manual-order-btn" class="btn btn-primary btn-sm">+ Manual Order (Instagram DM)</button>
         </div>
+        <form id="admin-manual-order-form" class="summary-card" style="display:none;margin-bottom:24px">
+          <div class="section-label" style="margin-bottom:12px">Add Direct Instagram Order</div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px">
+            <div class="field-group"><label class="field-label">Product</label><select id="mo-prod" class="select">${prodOpts}</select></div>
+            <div class="field-group"><label class="field-label">Size (e.g. L)</label><input id="mo-size" class="input" placeholder="L" /></div>
+            <div class="field-group"><label class="field-label">Packaging</label><select id="mo-pkg" class="select"><option value="standard">Standard</option><option value="bag">Branded Bag BLANKO®</option><option value="box_bag">Branded Box + Bag BLANKO®</option></select></div>
+            <div class="field-group"><label class="field-label">Qty</label><input id="mo-qty" class="input" type="number" min="1" value="1" /></div>
+            <div class="field-group"><label class="field-label">Status</label><select id="mo-status" class="select">${state.adminData.statuses.map((st) => `<option value="${st}">${st}</option>`).join("")}</select></div>
+            <div class="field-group"><label class="field-label">Customer Name *</label><input id="mo-name" class="input" required /></div>
+            <div class="field-group"><label class="field-label">Phone</label><input id="mo-phone" class="input" placeholder="+7..." /></div>
+            <div class="field-group"><label class="field-label">Instagram *</label><input id="mo-ig" class="input" required placeholder="@username" /></div>
+            <div class="field-group"><label class="field-label">Delivery Address</label><input id="mo-addr" class="input" placeholder="Алматы..." /></div>
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm">Create Order</button>
+        </form>
         <div class="data-table-wrap">
           <table class="data-table">
             <thead><tr><th>Order</th><th>Customer</th><th>Items</th><th>Total (Stored)</th><th>Status & Notes</th></tr></thead>
@@ -1345,7 +1512,7 @@ return `
                       ${state.adminData.statuses.map((st) => `<option value="${st}" ${o.status === st ? "selected" : ""}>${st}</option>`).join("")}
                     </select>
                     <input class="input ord-notes-inp" data-id="${o.id}" placeholder="Internal notes..." value="${esc(o.internal_notes || "")}" style="padding:8px;margin-bottom:6px" />
-                    <button type="button" class="btn btn-outline btn-sm ord-save-btn" data-id="${o.id}">Update</button>
+                    <div style="display:flex;gap:6px"><button type="button" class="btn btn-outline btn-sm ord-save-btn" data-id="${o.id}">Update</button><button type="button" class="btn btn-outline btn-sm ord-del-btn" data-id="${o.id}">Delete</button></div>
                   </td>
                 </tr>
               `).join("")}
@@ -1415,8 +1582,48 @@ return `
           <div class="field-group"><label class="field-label">Music File URL or Upload (MP3/WAV/M4A)</label><input id="st-mus-url" class="input" value="${esc(s.bg_music_url || "")}" /><input id="st-mus-upload" type="file" accept=".mp3,.wav,.m4a,.ogg" style="margin-top:6px;font-size:12px" /></div>
           <div class="field-group"><label class="field-label">Telegram Bot Token (for new order alerts)</label><input id="st-tg-tok" class="input" type="password" placeholder="123456:ABC..." value="${esc(s.telegram_bot_token || "")}" /></div>
           <div class="field-group"><label class="field-label">Telegram Chat ID</label><input id="st-tg-chat" class="input" placeholder="123456789" value="${esc(s.telegram_chat_id || "")}" /></div>
+
+          <div style="margin:24px 0 14px;padding-top:18px;border-top:1px solid var(--border)">
+            <div class="section-label" style="margin-bottom:10px">Packaging Options (Box & Bag · Price / Photo / Sold Out)</div>
+            <div id="admin-pkg-list" style="display:grid;gap:12px">
+              ${(() => {
+                let pkgs = [];
+                try { pkgs = typeof s.packaging_options === "string" ? JSON.parse(s.packaging_options) : (s.packaging_options || []); } catch (_) {}
+                if (!pkgs.length) pkgs = getPackagingOptions();
+                return pkgs.map((pk, idx) => `
+                  <div class="pkg-admin-row" data-code="${esc(pk.code)}" style="border:1px solid var(--border);padding:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;align-items:end">
+                    <div><label class="field-label">Name (RU)</label><input class="input pkg-ad-ru" value="${esc(pk.name_ru || "")}" /></div>
+                    <div><label class="field-label">Price (KZT)</label><input class="input pkg-ad-price" type="number" min="0" value="${Number(pk.price_kzt || 0)}" /></div>
+                    <div><label class="field-label">Status</label><select class="select pkg-ad-stock"><option value="1" ${pk.in_stock !== false ? "selected" : ""}>В наличии (In Stock)</option><option value="0" ${pk.in_stock === false ? "selected" : ""}>SOLD OUT</option></select></div>
+                    <div><label class="field-label">Photo URL</label><input class="input pkg-ad-img" value="${esc(pk.image_url || "")}" /><input type="file" accept=".jpg,.jpeg,.png,.webp" class="pkg-ad-upload" data-idx="${idx}" style="margin-top:4px;font-size:11px" /></div>
+                  </div>
+                `).join("");
+              })()}
+            </div>
+          </div>
+
           <button type="submit" class="btn btn-primary">Save Settings</button>
         </form>
+      `;
+    } else if (tab === "messages") {
+      const msgs = state.adminData.messages || [];
+      bodyHtml = `
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Name</th><th>Contact</th><th>Message</th><th>Date</th><th></th></tr></thead>
+            <tbody>
+              ${msgs.length ? msgs.map((m) => `
+                <tr>
+                  <td><strong>${esc(m.name)}</strong></td>
+                  <td>${esc(m.contact)}</td>
+                  <td style="max-width:420px;white-space:normal">${esc(m.message)}</td>
+                  <td style="color:var(--text-sec);white-space:nowrap">${esc((m.created_at || "").slice(0, 16).replace("T", " "))}</td>
+                  <td><button type="button" class="btn btn-outline btn-sm msg-del-btn" data-id="${m.id}">Delete</button></td>
+                </tr>
+              `).join("") : `<tr><td colspan="5" style="color:var(--text-sec);padding:24px;text-align:center">No messages yet</td></tr>`}
+            </tbody>
+          </table>
+        </div>
       `;
     } else if (tab === "homepage") {
       const s = state.adminData.settings;
@@ -1451,8 +1658,8 @@ return `
           </div>
 
           <div class="admin-tabs">
-            ${["dashboard", "products", "orders", "categories", "settings", "homepage"].map((tb) => `
-              <button type="button" class="admin-tab ${tab === tb ? "active" : ""}" data-tab="${tb}">${t("admin_tab_" + tb)}</button>
+            ${["dashboard", "products", "orders", "messages", "categories", "settings", "homepage"].map((tb) => `
+              <button type="button" class="admin-tab ${tab === tb ? "active" : ""}" data-tab="${tb}">${t("admin_tab_" + tb)}${tb === "messages" && (state.adminData.messages || []).length ? ` (${state.adminData.messages.length})` : ""}</button>
             `).join("")}
           </div>
 
@@ -1547,6 +1754,34 @@ return `
     }
 
     // Orders events
+    const toggleMoBtn = document.getElementById("toggle-manual-order-btn");
+    const moForm = document.getElementById("admin-manual-order-form");
+    if (toggleMoBtn && moForm) {
+      toggleMoBtn.addEventListener("click", () => {
+        moForm.style.display = moForm.style.display === "none" ? "block" : "none";
+      });
+      moForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          const res = await api("/api/admin/orders", {
+            method: "POST",
+            body: JSON.stringify({
+              product_id: Number(document.getElementById("mo-prod").value),
+              selected_size: document.getElementById("mo-size").value,
+              selected_packaging: document.getElementById("mo-pkg").value,
+              quantity: Number(document.getElementById("mo-qty").value || 1),
+              status: document.getElementById("mo-status").value,
+              customer_name: document.getElementById("mo-name").value,
+              customer_phone: document.getElementById("mo-phone").value,
+              customer_instagram: document.getElementById("mo-ig").value,
+              delivery_address: document.getElementById("mo-addr").value,
+            }),
+          });
+          toast("Order created: #" + res.order_number);
+          renderAdmin();
+        } catch (err) { toast(err.message, true); }
+      });
+    }
     const ordSearch = document.getElementById("ord-search");
     if (ordSearch) {
       ordSearch.addEventListener("input", () => {
@@ -1563,6 +1798,22 @@ return `
         const notes = document.querySelector(`.ord-notes-inp[data-id="${oid}"]`).value;
         await api(`/api/admin/orders/${oid}`, { method: "PUT", body: JSON.stringify({ status, internal_notes: notes }) });
         toast("Order updated");
+        renderAdmin();
+      });
+    });
+    document.querySelectorAll(".ord-quick-paid-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const oid = b.getAttribute("data-id");
+        await api(`/api/admin/orders/${oid}`, { method: "PUT", body: JSON.stringify({ status: "PAID" }) });
+        toast("Marked as PAID");
+        renderAdmin();
+      });
+    });
+    document.querySelectorAll(".ord-del-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const oid = b.getAttribute("data-id");
+        await api(`/api/admin/orders/${oid}`, { method: "DELETE" });
+        toast("Order deleted");
         renderAdmin();
       });
     });
@@ -1601,19 +1852,56 @@ return `
       });
     }
 
+    document.querySelectorAll(".msg-del-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        await api(`/api/admin/messages/${b.getAttribute("data-id")}`, { method: "DELETE" });
+        renderAdmin();
+      });
+    });
+
     // Settings events
     const sfForm = document.getElementById("admin-settings-form");
     if (sfForm) {
+      document.querySelectorAll(".pkg-ad-upload").forEach((inp) => {
+        inp.addEventListener("change", async () => {
+          if (!inp.files[0]) return;
+          const fd = new FormData();
+          fd.append("file", inp.files[0]);
+          try {
+            const res = await api("/api/admin/upload", { method: "POST", body: fd });
+            inp.closest(".pkg-admin-row").querySelector(".pkg-ad-img").value = res.url;
+            toast("Packaging photo uploaded");
+          } catch (err) { toast(err.message, true); }
+        });
+      });
       const musUp = document.getElementById("st-mus-upload");
       if (musUp) {
         musUp.addEventListener("change", async () => {
           if (!musUp.files[0]) return;
+          const fileObj = musUp.files[0];
           const fd = new FormData();
-          fd.append("file", musUp.files[0]);
+          fd.append("file", fileObj);
           try {
             const res = await api("/api/admin/upload", { method: "POST", body: fd });
-            document.getElementById("st-mus-url").value = res.url;
-            toast("Audio uploaded");
+            const urlInp = document.getElementById("st-mus-url");
+            const titleInp = document.getElementById("st-mus-title");
+            const enInp = document.getElementById("st-mus-en");
+            urlInp.value = res.url;
+            enInp.value = "1";
+            if (!titleInp.value.trim() || titleInp.value.trim() === "BLANKO® — Late Night Slide") {
+              titleInp.value = fileObj.name.replace(/\.[^.]+$/, "");
+            }
+            await api("/api/admin/settings", {
+              method: "PUT",
+              body: JSON.stringify({
+                bg_music_enabled: "1",
+                bg_music_title: titleInp.value,
+                bg_music_url: res.url,
+              }),
+            });
+            await refreshStorefront();
+            toast("Audio uploaded & saved");
+            renderAdmin();
           } catch (err) { toast(err.message, true); }
         });
       }
@@ -1642,6 +1930,19 @@ return `
             bg_music_url: document.getElementById("st-mus-url").value,
             telegram_bot_token: document.getElementById("st-tg-tok").value,
             telegram_chat_id: document.getElementById("st-tg-chat").value,
+            packaging_options: Array.from(document.querySelectorAll(".pkg-admin-row")).map((row) => {
+              const code = row.getAttribute("data-code");
+              const existing = getPackagingOptions().find((x) => x.code === code) || { code };
+              const ruVal = row.querySelector(".pkg-ad-ru").value.trim() || existing.name_ru;
+              return {
+                ...existing,
+                code,
+                name_ru: ruVal,
+                price_kzt: Math.max(0, Number(row.querySelector(".pkg-ad-price").value || 0)),
+                in_stock: row.querySelector(".pkg-ad-stock").value === "1",
+                image_url: row.querySelector(".pkg-ad-img").value.trim(),
+              };
+            }),
           }),
         });
         toast("Settings saved");

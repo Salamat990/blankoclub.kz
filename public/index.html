@@ -5,12 +5,76 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BLANKO® — MUSIC IS CULTURE | Almaty, Kazakhstan</title>
   <meta name="description" content="BLANKO® (BLANKO CLUB KZ) — independent music culture & luxury street merchandise store in Almaty, Kazakhstan." />
+  <meta name="theme-color" content="#050505" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="BLANKO®" />
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="apple-touch-icon" sizes="512x512" href="/apple-touch-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <div id="blanko-intro" class="blanko-intro" aria-hidden="true">
+    <div class="blanko-curtain-top"></div>
+    <div class="blanko-curtain-bottom"></div>
+    <div class="blanko-intro-stage">
+      <div class="blanko-intro-kicker" id="blanko-intro-word">ALMATY</div>
+      <div class="blanko-intro-logo">BLANKO<sup>®</sup></div>
+      <div class="blanko-intro-bar"><span></span></div>
+      <div class="blanko-intro-meta">
+        <span>MUSIC IS CULTURE</span>
+        <span id="blanko-intro-pct">00%</span>
+      </div>
+    </div>
+  </div>
+  <div id="blanko-grain" class="blanko-grain" aria-hidden="true"></div>
+  <div id="blanko-cursor" class="blanko-cursor" aria-hidden="true"><span>VIEW</span></div>
+  <script>
+    (function () {
+      var el = document.getElementById("blanko-intro");
+      var pctEl = document.getElementById("blanko-intro-pct");
+      var wordEl = document.getElementById("blanko-intro-word");
+      if (!el) return;
+      var words = ["ALMATY", "ARCHIVE", "SOUND", "BLANKO®"];
+      var start = performance.now();
+      var dur = 1650;
+      var done = false;
+
+      function dismiss() {
+        if (done) return;
+        done = true;
+        if (pctEl) pctEl.textContent = "100%";
+        if (wordEl) wordEl.textContent = "BLANKO®";
+        el.classList.add("is-splitting");
+        setTimeout(function () {
+          if (el && el.parentNode) el.parentNode.removeChild(el);
+        }, 850);
+      }
+
+      function tick(now) {
+        if (done) return;
+        var t = Math.min(1, (now - start) / dur);
+        var eased = 1 - Math.pow(1 - t, 2.2);
+        var pct = Math.min(100, Math.round(eased * 100));
+        if (pctEl) pctEl.textContent = (pct < 10 ? "0" : "") + pct + "%";
+        if (wordEl) {
+          var wi = Math.min(words.length - 1, Math.floor(t * words.length));
+          wordEl.textContent = words[wi];
+        }
+        if (t < 1) {
+          requestAnimationFrame(tick);
+        } else {
+          setTimeout(dismiss, 180);
+        }
+      }
+      requestAnimationFrame(tick);
+      el.addEventListener("click", dismiss);
+      setTimeout(dismiss, 2400);
+    })();
+  </script>
   <div id="app"></div>
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
   <script src="/i18n.js"></script>
