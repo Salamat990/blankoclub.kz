@@ -621,39 +621,113 @@ return `
     let flipping = false;
 
     function syncPills() {
-      pills.forEach((p, idx) => p.classList.toggle("active", idx === cur));
+      pills.forEach((p, idx) => {
+        const active = idx === cur;
+        p.classList.toggle("active", active);
+        if (active && p.scrollIntoView) {
+          try { p.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" }); } catch (_) {}
+        }
+      });
     }
 
+    let flipTimer = null;
     function flipTo(targetIdx, dir) {
-      if (flipping || targetIdx === cur) return;
-      flipping = true;
+      if (targetIdx === cur && !flipping) return;
+      if (flipTimer) { clearTimeout(flipTimer); flipTimer = null; }
       const oldIdx = cur;
       cur = (targetIdx + BLANKO_CAL_PAGES.length) % BLANKO_CAL_PAGES.length;
+      flipping = true;
       syncPills();
       playPaperFlipSound();
 
+      leafLayer.className = "cal-flip-leaf";
       if (dir === "next") {
         leafLayer.innerHTML = renderCalPageHTML(oldIdx);
         baseLayer.innerHTML = renderCalPageHTML(cur);
+        void leafLayer.offsetWidth;
         leafLayer.className = "cal-flip-leaf flip-next";
       } else {
         baseLayer.innerHTML = renderCalPageHTML(oldIdx);
         leafLayer.innerHTML = renderCalPageHTML(cur);
+        void leafLayer.offsetWidth;
         leafLayer.className = "cal-flip-leaf flip-prev";
       }
-      setTimeout(() => {
+      flipTimer = setTimeout(() => {
         baseLayer.innerHTML = renderCalPageHTML(cur);
         leafLayer.innerHTML = "";
         leafLayer.className = "cal-flip-leaf";
         flipping = false;
-      }, 630);
+        flipTimer = null;
+      }, 370);
     }
 
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let lastSwipeAt = 0;
+
+    book.addEventListener("touchstart", (e) => {
+      if (!e.touches || !e.touches[0]) return;
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+    }, { passive: true });
+
+    book.addEventListener("touchend", (e) => {
+      if (!e.changedTouches || !e.changedTouches[0]) return;
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      const dy = e.changedTouches[0].clientY - touchStartY;
+      if (Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy)) {
+        lastSwipeAt = Date.now();
+        if (dx < 0) flipTo(cur + 1, "next");
+        else flipTo(cur - 1, "prev");
+      }
+    }, { passive: true });
+
     book.addEventListener("click", (e) => {
+      if (Date.now() - lastSwipeAt < 350) return;
       const rect = book.getBoundingClientRect();
-      if (e.clientX - rect.left < rect.width * 0.3) flipTo(cur - 1, "prev");
+      if (e.clientX - rect.left < rect.width * 0.35) flipTo(cur - 1, "prev");
       else flipTo(cur + 1, "next");
     });
+    const calAudioBtn = document.getElementById("cal-audio-btn");
+    const calAudioUrl = (state.storefront && state.storefront.settings && state.storefront.settings.calendar_audio_url) || "";
+    if (calAudioBtn && calAudioUrl) {
+      if (!window.__blankoCalAudio) {
+        window.__blankoCalAudio = new Audio();
+        window.__blankoCalAudio.loop = true;
+        window.__blankoCalAudio.volume = 0.72;
+      }
+      if (window.__blankoCalAudioSrc !== calAudioUrl) {
+        window.__blankoCalAudioSrc = calAudioUrl;
+        window.__blankoCalAudio.src = calAudioUrl;
+      }
+      const syncCalAudioBtn = () => {
+        const playing = !window.__blankoCalAudio.paused;
+        calAudioBtn.textContent = playing ? "❚❚ PAUSE" : "♪ SLIME YOU OUT";
+        calAudioBtn.classList.toggle("btn-primary", playing);
+        calAudioBtn.classList.toggle("btn-outline", !playing);
+      };
+      syncCalAudioBtn();
+      calAudioBtn.addEventListener("click", async () => {
+        try {
+          if (window.__blankoCalAudio.paused) {
+            if (window.__blankoAudio && !window.__blankoAudio.paused) {
+              window.__resumeBgAfterCal = true;
+              window.__blankoAudio.pause();
+            } else {
+              window.__resumeBgAfterCal = false;
+            }
+            await window.__blankoCalAudio.play();
+          } else {
+            window.__blankoCalAudio.pause();
+            if (window.__resumeBgAfterCal && window.__blankoAudio) {
+              window.__resumeBgAfterCal = false;
+              try { await window.__blankoAudio.play(); } catch (_) {}
+            }
+          }
+          syncCalAudioBtn();
+        } catch (_) {}
+      });
+    }
     if (prevBtn) prevBtn.addEventListener("click", () => flipTo(cur - 1, "prev"));
     if (nextBtn) nextBtn.addEventListener("click", () => flipTo(cur + 1, "next"));
     pills.forEach((p) => {
@@ -761,7 +835,10 @@ return `
               <div class="section-label">${t("cal_label")}</div>
               <h2 class="section-title">${t("cal_title")}</h2>
             </div>
-            <a href="/shop?q=calendar" data-nav="/shop?q=calendar" class="btn btn-outline btn-sm">${t("cal_cta")}</a>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              ${s.calendar_audio_enabled !== "0" && s.calendar_audio_url ? `<button type="button" class="btn btn-outline btn-sm" id="cal-audio-btn">♪ SLIME YOU OUT</button>` : ""}
+              <a href="/shop?q=calendar" data-nav="/shop?q=calendar" class="btn btn-outline btn-sm">${t("cal_cta")}</a>
+            </div>
           </div>
           <div class="cal-showcase-wrap">
             <div class="cal-stage" id="cal-stage">
@@ -769,7 +846,7 @@ return `
                 ${Array.from({ length: 18 }).map(() => `<span class="cal-ring"></span>`).join("")}
               </div>
               <div class="cal-book" id="cal-book">
-                <div id="cal-base-layer">${renderCalPageHTML(0)}</div>
+                <div id="cal-base-layer" class="cal-base-layer">${renderCalPageHTML(0)}</div>
                 <div id="cal-leaf-layer" class="cal-flip-leaf"></div>
               </div>
             </div>
@@ -1914,6 +1991,8 @@ return `
           <div class="field-group"><label class="field-label">Background Music Enabled (1 / 0)</label><input id="st-mus-en" class="input" value="${esc(s.bg_music_enabled || "1")}" /></div>
           <div class="field-group"><label class="field-label">Music Track Title</label><input id="st-mus-title" class="input" value="${esc(s.bg_music_title || "")}" /></div>
           <div class="field-group"><label class="field-label">Music File URL or Upload (MP3/WAV/M4A)</label><input id="st-mus-url" class="input" value="${esc(s.bg_music_url || "")}" /><input id="st-mus-upload" type="file" accept=".mp3,.wav,.m4a,.ogg" style="margin-top:6px;font-size:12px" /></div>
+          <div class="field-group"><label class="field-label">Calendar Audio Enabled (1 / 0)</label><input id="st-cal-mus-en" class="input" value="${esc(s.calendar_audio_enabled || "1")}" /></div>
+          <div class="field-group"><label class="field-label">Calendar Audio File URL or Upload (Slime You Out snippet, MP3/WAV/M4A)</label><input id="st-cal-mus-url" class="input" placeholder="/uploads/..." value="${esc(s.calendar_audio_url || "")}" /><input id="st-cal-mus-upload" type="file" accept=".mp3,.wav,.m4a,.ogg" style="margin-top:6px;font-size:12px" /></div>
           <div class="field-group"><label class="field-label">Telegram Bot Token (for new order alerts)</label><input id="st-tg-tok" class="input" type="password" placeholder="123456:ABC..." value="${esc(s.telegram_bot_token || "")}" /></div>
           <div class="field-group"><label class="field-label">Telegram Chat ID</label><input id="st-tg-chat" class="input" placeholder="123456789" value="${esc(s.telegram_chat_id || "")}" /></div>
 
@@ -2303,6 +2382,20 @@ return `
           } catch (err) { toast(err.message, true); }
         });
       });
+      const calMusUp = document.getElementById("st-cal-mus-upload");
+      if (calMusUp) {
+        calMusUp.addEventListener("change", async () => {
+          if (!calMusUp.files[0]) return;
+          const fd = new FormData();
+          fd.append("file", calMusUp.files[0]);
+          try {
+            const res = await api("/api/admin/upload", { method: "POST", body: fd });
+            document.getElementById("st-cal-mus-url").value = res.url;
+            document.getElementById("st-cal-mus-en").value = "1";
+            toast("Calendar audio uploaded — click Save Settings");
+          } catch (err) { toast(err.message, true); }
+        });
+      }
       const musUp = document.getElementById("st-mus-upload");
       if (musUp) {
         musUp.addEventListener("change", async () => {
@@ -2357,6 +2450,8 @@ return `
             bg_music_enabled: document.getElementById("st-mus-en").value,
             bg_music_title: document.getElementById("st-mus-title").value,
             bg_music_url: document.getElementById("st-mus-url").value,
+            calendar_audio_enabled: document.getElementById("st-cal-mus-en").value,
+            calendar_audio_url: document.getElementById("st-cal-mus-url").value,
             telegram_bot_token: document.getElementById("st-tg-tok").value,
             telegram_chat_id: document.getElementById("st-tg-chat").value,
             packaging_options: Array.from(document.querySelectorAll(".pkg-admin-row")).map((row) => {

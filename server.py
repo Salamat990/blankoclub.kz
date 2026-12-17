@@ -475,6 +475,8 @@ def init_db() -> None:
             "bg_music_enabled": "1",
             "bg_music_title": "BLANKO® — Late Night Slide",
             "bg_music_url": "/uploads/blanko-theme.mp3",
+            "calendar_audio_enabled": "1",
+            "calendar_audio_url": "",
             "packaging_options": json.dumps(DEFAULT_PACKAGING_OPTIONS, ensure_ascii=False),
             "lookbook_items": json.dumps(DEFAULT_LOOKBOOK_ITEMS, ensure_ascii=False),
             "size_guide_rows": json.dumps(DEFAULT_SIZE_GUIDE_ROWS, ensure_ascii=False),
@@ -972,7 +974,7 @@ class BlankoHandler(BaseHTTPRequestHandler):
                         "hero_subheadline_ru", "hero_subheadline_en", "hero_image_url",
                         "promo_banner_active", "promo_banner_ru", "promo_banner_kz", "promo_banner_en",
                         "homepage_about_ru", "homepage_about_en", "exchange_rate_updated_at",
-                        "bg_music_enabled", "bg_music_title", "bg_music_url",
+                        "bg_music_enabled", "bg_music_title", "bg_music_url", "calendar_audio_enabled", "calendar_audio_url",
                     ]
                 }
                 public_settings["exchange_rate_kzt_per_usd"] = rate
@@ -1787,7 +1789,7 @@ class BlankoHandler(BaseHTTPRequestHandler):
                     "courier_fee_kzt", "courier_negotiated", "default_language",
                     "hero_headline_ru", "hero_headline_en", "hero_subheadline_ru", "hero_subheadline_en",
                     "hero_image_url", "promo_banner_active", "promo_banner_ru", "promo_banner_kz", "promo_banner_en",
-                    "homepage_about_ru", "homepage_about_en", "featured_product_ids", "telegram_bot_token", "telegram_chat_id", "bg_music_enabled", "bg_music_title", "bg_music_url", "packaging_options", "lookbook_items", "size_guide_rows",
+                    "homepage_about_ru", "homepage_about_en", "featured_product_ids", "telegram_bot_token", "telegram_chat_id", "bg_music_enabled", "bg_music_title", "bg_music_url", "calendar_audio_enabled", "calendar_audio_url", "packaging_options", "lookbook_items", "size_guide_rows",
                 }
                 for k, v in body.items():
                     if k in allowed_keys:
