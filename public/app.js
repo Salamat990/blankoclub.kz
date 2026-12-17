@@ -267,7 +267,8 @@ return `
     return `
       <div class="product-card">
         <a href="/product/${esc(p.slug)}" data-nav="/product/${esc(p.slug)}" class="product-media" style="display:block">
-          <img src="${esc(img)}" alt="${esc(name)}" loading="lazy" />
+          <img class="product-img-primary" src="${esc(img)}" alt="${esc(name)}" loading="lazy" />
+          ${p.images && p.images.length > 1 ? `<img class="product-img-secondary" src="${esc(p.images[1])}" alt="${esc(name)}" loading="lazy" />` : ""}
           ${p.is_sold_out ? `<div class="soldout-overlay"><span>SOLD OUT</span></div>` : ""}
           <div class="badge-row">
             ${!p.is_sold_out && p.is_preorder ? `<span class="badge badge-solid">${t("badge_preorder")}</span>` : ""}
@@ -562,6 +563,31 @@ return `
       </section>
 
       <section class="section">
+        <div class="container">
+          <div class="section-header">
+            <div>
+              <div class="section-label">${t("lookbook_label")}</div>
+              <h2 class="section-title">${t("lookbook_title")}</h2>
+            </div>
+            <a href="/shop" data-nav="/shop" class="btn btn-outline btn-sm">${t("view_all")}</a>
+          </div>
+          <div class="lookbook-grid">
+            ${[
+              { img: "/uploads/hero-editorial.jpg", label: "01 · ALMATY ARCHIVE", href: "/shop" },
+              { img: "/uploads/travis-hoodie.jpg", label: "02 · HEAVYWEIGHT FLEECE", href: "/shop" },
+              { img: "/uploads/drake-calendar.jpg", label: "03 · PRINT & OBJECTS", href: "/shop" },
+              { img: "/uploads/kanye-tee.jpg", label: "04 · SOUND & CULTURE", href: "/shop" },
+            ].map((item) => `
+              <a href="${item.href}" data-nav="${item.href}" class="lookbook-card">
+                <img src="${esc(item.img)}" alt="${esc(item.label)}" loading="lazy" />
+                <div class="lookbook-caption">${esc(item.label)}</div>
+              </a>
+            `).join("")}
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
         <div class="container" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:40px;align-items:center">
           <div>
             <div class="section-label">${t("contact_label")}</div>
@@ -761,7 +787,10 @@ return `
               </div>
 
               ${p.sizes_list && p.sizes_list.length ? `
-                <div class="field-label" style="margin-bottom:8px">${t("pdp_size")}</div>
+                <div class="pdp-size-head">
+                  <div class="field-label">${t("pdp_size")}</div>
+                  <button type="button" class="size-guide-trigger" id="pdp-size-guide-btn">${t("pdp_size_guide")}</button>
+                </div>
                 <div class="size-grid" id="pdp-size-grid">
                   ${p.sizes_list.map((sz, i) => `<button type="button" class="size-btn ${i === 0 ? "active" : ""}" data-size="${esc(sz)}">${esc(sz)}</button>`).join("")}
                 </div>
@@ -804,10 +833,36 @@ return `
                 </div>
               ` : ""}
 
-              <div class="info-box">
-                <strong>${t("pdp_delivery_title")}</strong>
-                <div>${t("pdp_delivery_body")}</div>
-              </div>
+              <details class="pdp-accordion" open>
+                <summary>${t("pdp_delivery_title")}</summary>
+                <div class="pdp-accordion-body">${t("pdp_delivery_body")}</div>
+              </details>
+              <details class="pdp-accordion">
+                <summary>${t("pdp_care_title")}</summary>
+                <div class="pdp-accordion-body">${t("pdp_care_body")}</div>
+              </details>
+
+              ${(data.related || []).filter((r) => r.allow_purchase && !r.is_sold_out).slice(0, 2).length ? `
+                <div class="pair-with-box">
+                  <div class="field-label">${t("pdp_pair_title")}</div>
+                  <div class="pair-with-list">
+                    ${(data.related || []).filter((r) => r.allow_purchase && !r.is_sold_out).slice(0, 2).map((r) => {
+                      const rName = state.lang === "ru" ? r.name_ru : r.name_en;
+                      const rImg = (r.images && r.images[0]) || "/uploads/hero-editorial.jpg";
+                      return `
+                        <div class="pair-with-item">
+                          <a href="/product/${esc(r.slug)}" data-nav="/product/${esc(r.slug)}"><img src="${esc(rImg)}" alt="${esc(rName)}" /></a>
+                          <div class="pair-with-meta">
+                            <a href="/product/${esc(r.slug)}" data-nav="/product/${esc(r.slug)}" class="pair-with-name">${esc(rName)}</a>
+                            <div class="pair-with-price">${fmtKZT(r.price_kzt)}</div>
+                          </div>
+                          <button type="button" class="btn btn-outline btn-sm pair-add-btn" data-pid="${r.id}">${t("pdp_pair_add")}</button>
+                        </div>
+                      `;
+                    }).join("")}
+                  </div>
+                </div>
+              ` : ""}
             </div>
           </div>
 
@@ -851,6 +906,52 @@ return `
       });
     });
     const qtyEl = document.getElementById("pdp-qty-val");
+    const sgBtn = document.getElementById("pdp-size-guide-btn");
+    if (sgBtn) {
+      sgBtn.addEventListener("click", () => {
+        const modal = document.createElement("div");
+        modal.className = "modal-backdrop";
+        modal.innerHTML = `
+          <div class="modal" style="max-width:560px">
+            <div class="modal-head">
+              <strong>${t("size_guide_title")}</strong>
+              <button type="button" class="btn btn-outline btn-sm" id="sg-close">×</button>
+            </div>
+            <p style="font-size:12px;color:var(--text-sec);margin-bottom:14px">${t("size_guide_sub")}</p>
+            <table style="width:100%;border-collapse:collapse;font-size:13px">
+              <thead>
+                <tr style="border-bottom:1px solid var(--border);text-align:left;color:var(--text-sec)">
+                  <th style="padding:8px 6px">${t("sg_col_size")}</th>
+                  <th style="padding:8px 6px">${t("sg_col_chest")}</th>
+                  <th style="padding:8px 6px">${t("sg_col_length")}</th>
+                  <th style="padding:8px 6px">${t("sg_col_sleeve")}</th>
+                  <th style="padding:8px 6px">${t("sg_col_fit")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr style="border-bottom:1px solid var(--border)"><td style="padding:8px 6px"><strong>S</strong></td><td>58</td><td>69</td><td>60</td><td>165–173 / 55–65</td></tr>
+                <tr style="border-bottom:1px solid var(--border)"><td style="padding:8px 6px"><strong>M</strong></td><td>61</td><td>72</td><td>62</td><td>172–180 / 65–75</td></tr>
+                <tr style="border-bottom:1px solid var(--border)"><td style="padding:8px 6px"><strong>L</strong></td><td>64</td><td>75</td><td>64</td><td>178–186 / 75–88</td></tr>
+                <tr><td style="padding:8px 6px"><strong>XL</strong></td><td>67</td><td>78</td><td>66</td><td>184–195 / 86–102</td></tr>
+              </tbody>
+            </table>
+          </div>
+        `;
+        document.body.appendChild(modal);
+        modal.querySelector("#sg-close").addEventListener("click", () => modal.remove());
+        modal.addEventListener("click", (ev) => { if (ev.target === modal) modal.remove(); });
+      });
+    }
+    document.querySelectorAll(".pair-add-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pid = Number(btn.getAttribute("data-pid"));
+        const rel = (data.related || []).find((x) => x.id === pid);
+        if (!rel) return;
+        const sz = (rel.sizes_list && rel.sizes_list[0]) || "";
+        addToCart(rel, 1, sz, "standard");
+        toast(t("added_to_cart"));
+      });
+    });
     document.getElementById("pdp-qty-minus").addEventListener("click", () => {
       qty = Math.max(1, qty - 1);
       qtyEl.textContent = String(qty);
@@ -1441,9 +1542,10 @@ return `
             <div class="field-group"><label class="field-label">Description (RU)</label><textarea id="pf-desc-ru" class="textarea">${esc(editing ? editing.description_ru : "")}</textarea></div>
             <div class="field-group"><label class="field-label">Description (EN)</label><textarea id="pf-desc-en" class="textarea">${esc(editing ? editing.description_en : "")}</textarea></div>
             <div class="field-group">
-              <label class="field-label">Image URLs (comma-separated) or Upload</label>
+              <label class="field-label">Image URLs (comma-separated) or Multi-Upload (2–5 photos)</label>
               <input id="pf-images" class="input" value="${esc(editing ? (editing.images || []).join(", ") : "/uploads/hero-editorial.jpg")}" />
-              <input id="pf-upload" type="file" accept=".jpg,.jpeg,.png,.webp" style="margin-top:6px;font-size:12px" />
+              <input id="pf-upload" type="file" accept=".jpg,.jpeg,.png,.webp" multiple style="margin-top:6px;font-size:12px" />
+              <div id="pf-img-previews" class="admin-img-previews"></div>
             </div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px;font-size:12px">
               <label><input type="checkbox" id="pf-pub" ${!editing || editing.is_published ? "checked" : ""} /> Published</label>
@@ -1688,19 +1790,66 @@ return `
     // Products events
     const pf = document.getElementById("admin-prod-form");
     if (pf) {
+      const pfImagesInp = document.getElementById("pf-images");
+      const pfPrevBox = document.getElementById("pf-img-previews");
+      function renderPfPreviews() {
+        if (!pfImagesInp || !pfPrevBox) return;
+        const urls = pfImagesInp.value.split(",").map((s) => s.trim()).filter(Boolean);
+        pfPrevBox.innerHTML = urls.map((u, idx) => `
+          <div class="admin-img-thumb">
+            <img src="${esc(u)}" alt="" />
+            <div class="admin-img-actions">
+              ${idx > 0 ? `<button type="button" data-up="${idx}" title="Make main">↑</button>` : `<span style="font-size:9px;color:#999">MAIN</span>`}
+              <button type="button" data-del="${idx}" title="Remove">×</button>
+            </div>
+          </div>
+        `).join("");
+        pfPrevBox.querySelectorAll("[data-up]").forEach((b) => {
+          b.addEventListener("click", () => {
+            const i = Number(b.getAttribute("data-up"));
+            const arr = pfImagesInp.value.split(",").map((s) => s.trim()).filter(Boolean);
+            const [picked] = arr.splice(i, 1);
+            arr.unshift(picked);
+            pfImagesInp.value = arr.join(", ");
+            renderPfPreviews();
+          });
+        });
+        pfPrevBox.querySelectorAll("[data-del]").forEach((b) => {
+          b.addEventListener("click", () => {
+            const i = Number(b.getAttribute("data-del"));
+            const arr = pfImagesInp.value.split(",").map((s) => s.trim()).filter(Boolean);
+            arr.splice(i, 1);
+            pfImagesInp.value = arr.join(", ");
+            renderPfPreviews();
+          });
+        });
+      }
+      renderPfPreviews();
+      if (pfImagesInp) pfImagesInp.addEventListener("input", renderPfPreviews);
+
       const uploadInp = document.getElementById("pf-upload");
       if (uploadInp) {
         uploadInp.addEventListener("change", async () => {
-          if (!uploadInp.files[0]) return;
-          const fd = new FormData();
-          fd.append("file", uploadInp.files[0]);
+          const files = Array.from(uploadInp.files || []);
+          if (!files.length) return;
+          let curList = pfImagesInp.value.split(",").map((s) => s.trim()).filter(Boolean);
+          if (curList.length === 1 && curList[0] === "/uploads/hero-editorial.jpg") {
+            curList = [];
+          }
           try {
-            const res = await api("/api/admin/upload", { method: "POST", body: fd });
-            const cur = document.getElementById("pf-images").value.trim();
-            document.getElementById("pf-images").value = cur ? `${res.url}, ${cur}` : res.url;
-            toast("Image uploaded");
+            for (const fileObj of files) {
+              const fd = new FormData();
+              fd.append("file", fileObj);
+              const res = await api("/api/admin/upload", { method: "POST", body: fd });
+              curList.push(res.url);
+            }
+            pfImagesInp.value = curList.join(", ");
+            renderPfPreviews();
+            toast(`${files.length} photo(s) uploaded`);
           } catch (err) {
             toast(err.message, true);
+          } finally {
+            uploadInp.value = "";
           }
         });
       }
