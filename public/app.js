@@ -139,6 +139,38 @@
     ];
   }
 
+  function isVideoUrl(u) {
+    return /\.(mp4|webm|mov)(\?|$)/i.test(String(u || ""));
+  }
+
+  function getLookbookItems() {
+    const raw = state.storefront && state.storefront.settings && state.storefront.settings.lookbook_items;
+    if (Array.isArray(raw) && raw.length) return raw;
+    if (typeof raw === "string" && raw.trim()) {
+      try { const p = JSON.parse(raw); if (Array.isArray(p) && p.length) return p; } catch (_) {}
+    }
+    return [
+      { url: "/uploads/hero-editorial.jpg", label: "01 · ALMATY ARCHIVE", href: "/shop" },
+      { url: "/uploads/travis-hoodie.jpg", label: "02 · HEAVYWEIGHT FLEECE", href: "/shop" },
+      { url: "/uploads/drake-calendar.jpg", label: "03 · PRINT & OBJECTS", href: "/shop" },
+      { url: "/uploads/kanye-tee.jpg", label: "04 · SOUND & CULTURE", href: "/shop" },
+    ];
+  }
+
+  function getSizeGuideRows() {
+    const raw = state.storefront && state.storefront.settings && state.storefront.settings.size_guide_rows;
+    if (Array.isArray(raw) && raw.length) return raw;
+    if (typeof raw === "string" && raw.trim()) {
+      try { const p = JSON.parse(raw); if (Array.isArray(p) && p.length) return p; } catch (_) {}
+    }
+    return [
+      { size: "S", chest: "58", length: "69", sleeve: "60", fit: "165–173 / 55–65" },
+      { size: "M", chest: "61", length: "72", sleeve: "62", fit: "172–180 / 65–75" },
+      { size: "L", chest: "64", length: "75", sleeve: "64", fit: "178–186 / 75–88" },
+      { size: "XL", chest: "67", length: "78", sleeve: "66", fit: "184–195 / 86–102" },
+    ];
+  }
+
   function pkgLabel(code) {
     const opts = getPackagingOptions();
     const opt = opts.find((x) => x.code === code) || opts[0];
@@ -472,6 +504,166 @@ return `
   }
 
   // 1. HOME PAGE
+
+  const BLANKO_CAL_PAGES = [
+    { type: "cover", code: "00", short: "COVER" },
+    { month: "JANUARY", short: "JAN", days: 31, offset: 4, lyric: "You pretend to see life clearly, yearly" },
+    { month: "FEBRUARY", short: "FEB", days: 28, offset: 0, lyric: "Put the evil eye and the pride aside / For the fantasy of gettin' married, very scary" },
+    { month: "MARCH", short: "MAR", days: 31, offset: 0, lyric: "Got you already second guessin' titles" },
+    { month: "APRIL", short: "APR", days: 30, offset: 3, lyric: "Spring is here and just like a spring you start to spiral" },
+    { month: "MAY", short: "MAY", days: 31, offset: 5, lyric: "May brings some warmer days / Poolside gettin' very tan" },
+    { month: "JUNE", short: "JUN", days: 30, offset: 1, lyric: "Movin' ice cold, goin' back and forth with a married man" },
+    { month: "JULY", short: "JUL", days: 31, offset: 3, lyric: "That's when I found out you lied" },
+    { month: "AUGUST", short: "AUG", days: 31, offset: 6, lyric: "It was 'Baby this', 'Baby that'..." },
+    { month: "SEPTEMBER", short: "SEP", days: 30, offset: 2, lyric: "We fallin' off, and I'm still the man you tryna win over" },
+    { month: "OCTOBER", short: "OCT", days: 31, offset: 4, goldDay: 24, lyric: "October is all about me, 'cause your turn should've been over" },
+    { month: "NOVEMBER", short: "NOV", days: 30, offset: 0, lyric: "Got you moodboardin' for next year and you're single" },
+    { month: "DECEMBER", short: "DEC", days: 31, offset: 2, lyric: "The gift givin' month and now you wanna rekindle" },
+  ];
+
+  function renderCalPageHTML(idx) {
+    const item = BLANKO_CAL_PAGES[idx] || BLANKO_CAL_PAGES[0];
+    if (item.type === "cover") {
+      return `
+        <div class="cal-page">
+          <div style="display:flex;justify-content:flex-end">
+            <span style="font-size:clamp(18px,2.6vw,24px);font-weight:700;letter-spacing:0.12em">2027</span>
+          </div>
+          <div style="margin:auto;display:flex;flex-direction:column;align-items:center">
+            <svg width="110" height="110" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+              <path d="M32 18 L43 40 M72 18 L63 40" stroke="#e5e5e5" stroke-width="5" stroke-linecap="round"/>
+              <ellipse cx="48" cy="54" rx="18" ry="16" fill="#dcdcdc"/>
+              <ellipse cx="41" cy="53" rx="4.2" ry="6" fill="#C92A2A"/>
+              <ellipse cx="55" cy="52" rx="4.2" ry="6" fill="#C92A2A"/>
+              <path d="M62 59 Q88 55 96 67 Q94 79 68 78 Q58 76 62 59Z" fill="#dcdcdc"/>
+              <path d="M66 78 L63 106 M77 78 L75 104 M88 77 L88 103 M95 72 L97 98" stroke="#dcdcdc" stroke-width="5" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px">
+            <div style="font-family:Georgia,serif;font-style:italic;font-size:clamp(10px,1.3vw,13px);color:#9e9e9e;line-height:1.4">
+              “jealousy is just love and hate at the same time”<br><span style="font-style:normal;color:#777">-drake</span>
+            </div>
+            <div class="cal-foot" style="text-align:right">b l a n k o .</div>
+          </div>
+        </div>
+      `;
+    }
+    const cells = [];
+    for (let i = 0; i < item.offset; i++) cells.push(`<span></span>`);
+    for (let d = 1; d <= item.days; d++) {
+      const col = (item.offset + d - 1) % 7;
+      const isWknd = col >= 5;
+      const isGold = item.goldDay === d;
+      cells.push(`<span class="${isGold ? "gold-day" : isWknd ? "wknd" : ""}">${d}</span>`);
+    }
+    return `
+      <div class="cal-page">
+        <div class="cal-month-head">
+          <div>
+            <div class="cal-month-name">${item.month}</div>
+            <div class="cal-lyric">${item.lyric.replace(" / ", "<br>")}</div>
+          </div>
+          <span style="font-size:11px;letter-spacing:0.18em;color:#555">2027</span>
+        </div>
+        <div class="cal-grid-wrap">
+          <div class="cal-weekdays">
+            <span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span><span>S</span>
+          </div>
+          <div class="cal-days">${cells.join("")}</div>
+        </div>
+        <div class="cal-foot">b l a n k o .</div>
+      </div>
+    `;
+  }
+
+  function playPaperFlipSound() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = window.__blankoPaperCtx || (window.__blankoPaperCtx = new Ctx());
+      if (ctx.state === "suspended") ctx.resume();
+      const len = Math.floor(ctx.sampleRate * 0.14);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const env = Math.sin((i / len) * Math.PI);
+        data[i] = (Math.random() * 2 - 1) * env * 0.08;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const filter = ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.value = 1400;
+      src.connect(filter);
+      filter.connect(ctx.destination);
+      src.start();
+    } catch (_) {}
+  }
+
+  function wireHomeCalendar() {
+    const stage = document.getElementById("cal-stage");
+    const book = document.getElementById("cal-book");
+    const baseLayer = document.getElementById("cal-base-layer");
+    const leafLayer = document.getElementById("cal-leaf-layer");
+    const prevBtn = document.getElementById("cal-prev");
+    const nextBtn = document.getElementById("cal-next");
+    const pills = document.querySelectorAll(".cal-pill");
+    if (!stage || !book || !baseLayer || !leafLayer) return;
+
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((e) => {
+        if (e.isIntersecting) stage.classList.add("in-focus");
+      });
+    }, { threshold: 0.25 });
+    io.observe(stage);
+
+    let cur = 0;
+    let flipping = false;
+
+    function syncPills() {
+      pills.forEach((p, idx) => p.classList.toggle("active", idx === cur));
+    }
+
+    function flipTo(targetIdx, dir) {
+      if (flipping || targetIdx === cur) return;
+      flipping = true;
+      const oldIdx = cur;
+      cur = (targetIdx + BLANKO_CAL_PAGES.length) % BLANKO_CAL_PAGES.length;
+      syncPills();
+      playPaperFlipSound();
+
+      if (dir === "next") {
+        leafLayer.innerHTML = renderCalPageHTML(oldIdx);
+        baseLayer.innerHTML = renderCalPageHTML(cur);
+        leafLayer.className = "cal-flip-leaf flip-next";
+      } else {
+        baseLayer.innerHTML = renderCalPageHTML(oldIdx);
+        leafLayer.innerHTML = renderCalPageHTML(cur);
+        leafLayer.className = "cal-flip-leaf flip-prev";
+      }
+      setTimeout(() => {
+        baseLayer.innerHTML = renderCalPageHTML(cur);
+        leafLayer.innerHTML = "";
+        leafLayer.className = "cal-flip-leaf";
+        flipping = false;
+      }, 630);
+    }
+
+    book.addEventListener("click", (e) => {
+      const rect = book.getBoundingClientRect();
+      if (e.clientX - rect.left < rect.width * 0.3) flipTo(cur - 1, "prev");
+      else flipTo(cur + 1, "next");
+    });
+    if (prevBtn) prevBtn.addEventListener("click", () => flipTo(cur - 1, "prev"));
+    if (nextBtn) nextBtn.addEventListener("click", () => flipTo(cur + 1, "next"));
+    pills.forEach((p) => {
+      p.addEventListener("click", () => {
+        const tIdx = Number(p.getAttribute("data-cal-idx"));
+        flipTo(tIdx, tIdx >= cur ? "next" : "prev");
+      });
+    });
+  }
+
   async function renderHome() {
     const sf = state.storefront;
     const s = sf.settings;
@@ -566,23 +758,57 @@ return `
         <div class="container">
           <div class="section-header">
             <div>
+              <div class="section-label">${t("cal_label")}</div>
+              <h2 class="section-title">${t("cal_title")}</h2>
+            </div>
+            <a href="/shop?q=calendar" data-nav="/shop?q=calendar" class="btn btn-outline btn-sm">${t("cal_cta")}</a>
+          </div>
+          <div class="cal-showcase-wrap">
+            <div class="cal-stage" id="cal-stage">
+              <div class="cal-spiral-bar">
+                ${Array.from({ length: 18 }).map(() => `<span class="cal-ring"></span>`).join("")}
+              </div>
+              <div class="cal-book" id="cal-book">
+                <div id="cal-base-layer">${renderCalPageHTML(0)}</div>
+                <div id="cal-leaf-layer" class="cal-flip-leaf"></div>
+              </div>
+            </div>
+            <div class="cal-controls">
+              <button type="button" class="btn btn-outline btn-sm" id="cal-prev">←</button>
+              <div class="cal-pills">
+                ${BLANKO_CAL_PAGES.map((pg, idx) => `<button type="button" class="cal-pill ${idx === 0 ? "active" : ""}" data-cal-idx="${idx}">${idx === 0 ? t("cal_cover") : pg.short}</button>`).join("")}
+              </div>
+              <button type="button" class="btn btn-outline btn-sm" id="cal-next">→</button>
+            </div>
+            <div style="margin-top:10px;font-size:12px;color:var(--text-sec);text-align:center">${t("cal_hint")}</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="container">
+          <div class="section-header">
+            <div>
               <div class="section-label">${t("lookbook_label")}</div>
               <h2 class="section-title">${t("lookbook_title")}</h2>
             </div>
             <a href="/shop" data-nav="/shop" class="btn btn-outline btn-sm">${t("view_all")}</a>
           </div>
           <div class="lookbook-grid">
-            ${[
-              { img: "/uploads/hero-editorial.jpg", label: "01 · ALMATY ARCHIVE", href: "/shop" },
-              { img: "/uploads/travis-hoodie.jpg", label: "02 · HEAVYWEIGHT FLEECE", href: "/shop" },
-              { img: "/uploads/drake-calendar.jpg", label: "03 · PRINT & OBJECTS", href: "/shop" },
-              { img: "/uploads/kanye-tee.jpg", label: "04 · SOUND & CULTURE", href: "/shop" },
-            ].map((item) => `
-              <a href="${item.href}" data-nav="${item.href}" class="lookbook-card">
-                <img src="${esc(item.img)}" alt="${esc(item.label)}" loading="lazy" />
-                <div class="lookbook-caption">${esc(item.label)}</div>
-              </a>
-            `).join("")}
+            ${getLookbookItems().map((item) => {
+              const mediaUrl = item.url || item.img || "/uploads/hero-editorial.jpg";
+              const href = item.href || "/shop";
+              const label = item.label || "";
+              const mediaEl = isVideoUrl(mediaUrl)
+                ? `<video src="${esc(mediaUrl)}" autoplay muted loop playsinline></video>`
+                : `<img src="${esc(mediaUrl)}" alt="${esc(label)}" loading="lazy" />`;
+              return `
+                <a href="${esc(href)}" data-nav="${esc(href)}" class="lookbook-card">
+                  ${mediaEl}
+                  <div class="lookbook-caption">${esc(label)}</div>
+                </a>
+              `;
+            }).join("")}
           </div>
         </div>
       </section>
@@ -601,6 +827,7 @@ return `
         </div>
       </section>
     `);
+    wireHomeCalendar();
   }
 
   // 2. SHOP PAGE
@@ -929,10 +1156,15 @@ return `
                 </tr>
               </thead>
               <tbody>
-                <tr style="border-bottom:1px solid var(--border)"><td style="padding:8px 6px"><strong>S</strong></td><td>58</td><td>69</td><td>60</td><td>165–173 / 55–65</td></tr>
-                <tr style="border-bottom:1px solid var(--border)"><td style="padding:8px 6px"><strong>M</strong></td><td>61</td><td>72</td><td>62</td><td>172–180 / 65–75</td></tr>
-                <tr style="border-bottom:1px solid var(--border)"><td style="padding:8px 6px"><strong>L</strong></td><td>64</td><td>75</td><td>64</td><td>178–186 / 75–88</td></tr>
-                <tr><td style="padding:8px 6px"><strong>XL</strong></td><td>67</td><td>78</td><td>66</td><td>184–195 / 86–102</td></tr>
+                ${getSizeGuideRows().map((r, i, arr) => `
+                  <tr ${i < arr.length - 1 ? 'style="border-bottom:1px solid var(--border)"' : ""}>
+                    <td style="padding:8px 6px"><strong>${esc(r.size || "")}</strong></td>
+                    <td>${esc(r.chest || "")}</td>
+                    <td>${esc(r.length || "")}</td>
+                    <td>${esc(r.sleeve || "")}</td>
+                    <td>${esc(r.fit || "")}</td>
+                  </tr>
+                `).join("")}
               </tbody>
             </table>
           </div>
@@ -1703,6 +1935,42 @@ return `
               })()}
             </div>
           </div>
+          <div class="field-group" style="border-top:1px solid var(--border);padding-top:18px;margin-top:18px">
+            <label class="field-label">Archive Lookbook (4 карточки — фото или видео MP4/WEBM/MOV)</label>
+            <div style="display:grid;gap:10px;margin-top:8px">
+              ${(() => {
+                let lbs = [];
+                try { lbs = typeof s.lookbook_items === "string" ? JSON.parse(s.lookbook_items) : (s.lookbook_items || []); } catch (_) {}
+                if (!lbs.length) lbs = getLookbookItems();
+                return lbs.map((lb, idx) => `
+                  <div class="lb-admin-row" style="border:1px solid var(--border);padding:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;align-items:end">
+                    <div><label class="field-label">Подпись #${idx + 1}</label><input class="input lb-ad-label" value="${esc(lb.label || "")}" /></div>
+                    <div><label class="field-label">Ссылка (/shop или /product/...)</label><input class="input lb-ad-href" value="${esc(lb.href || "/shop")}" /></div>
+                    <div><label class="field-label">Фото / Видео URL</label><input class="input lb-ad-url" value="${esc(lb.url || lb.img || "")}" /><input type="file" accept=".jpg,.jpeg,.png,.webp,.mp4,.webm,.mov" class="lb-ad-upload" style="margin-top:4px;font-size:11px" /></div>
+                  </div>
+                `).join("");
+              })()}
+            </div>
+          </div>
+          <div class="field-group" style="border-top:1px solid var(--border);padding-top:18px;margin-top:18px">
+            <label class="field-label">Size Guide (Таблица размеров S / M / L / XL)</label>
+            <div style="display:grid;gap:8px;margin-top:8px">
+              ${(() => {
+                let sgs = [];
+                try { sgs = typeof s.size_guide_rows === "string" ? JSON.parse(s.size_guide_rows) : (s.size_guide_rows || []); } catch (_) {}
+                if (!sgs.length) sgs = getSizeGuideRows();
+                return sgs.map((sg) => `
+                  <div class="sg-admin-row" style="border:1px solid var(--border);padding:10px;display:grid;grid-template-columns:70px repeat(4,1fr);gap:8px;align-items:end">
+                    <div><label class="field-label">Size</label><input class="input sg-ad-size" value="${esc(sg.size || "")}" /></div>
+                    <div><label class="field-label">Грудь</label><input class="input sg-ad-chest" value="${esc(sg.chest || "")}" /></div>
+                    <div><label class="field-label">Длина</label><input class="input sg-ad-length" value="${esc(sg.length || "")}" /></div>
+                    <div><label class="field-label">Рукав</label><input class="input sg-ad-sleeve" value="${esc(sg.sleeve || "")}" /></div>
+                    <div><label class="field-label">Рост/Вес</label><input class="input sg-ad-fit" value="${esc(sg.fit || "")}" /></div>
+                  </div>
+                `).join("");
+              })()}
+            </div>
+          </div>
 
           <button type="submit" class="btn btn-primary">Save Settings</button>
         </form>
@@ -2011,6 +2279,18 @@ return `
     // Settings events
     const sfForm = document.getElementById("admin-settings-form");
     if (sfForm) {
+      document.querySelectorAll(".lb-ad-upload").forEach((inp) => {
+        inp.addEventListener("change", async () => {
+          if (!inp.files[0]) return;
+          const fd = new FormData();
+          fd.append("file", inp.files[0]);
+          try {
+            const res = await api("/api/admin/upload", { method: "POST", body: fd });
+            inp.closest(".lb-admin-row").querySelector(".lb-ad-url").value = res.url;
+            toast("Lookbook media uploaded");
+          } catch (err) { toast(err.message, true); }
+        });
+      });
       document.querySelectorAll(".pkg-ad-upload").forEach((inp) => {
         inp.addEventListener("change", async () => {
           if (!inp.files[0]) return;
@@ -2092,6 +2372,18 @@ return `
                 image_url: row.querySelector(".pkg-ad-img").value.trim(),
               };
             }),
+            lookbook_items: Array.from(document.querySelectorAll(".lb-admin-row")).map((row) => ({
+              label: row.querySelector(".lb-ad-label").value.trim(),
+              href: row.querySelector(".lb-ad-href").value.trim() || "/shop",
+              url: row.querySelector(".lb-ad-url").value.trim(),
+            })),
+            size_guide_rows: Array.from(document.querySelectorAll(".sg-admin-row")).map((row) => ({
+              size: row.querySelector(".sg-ad-size").value.trim(),
+              chest: row.querySelector(".sg-ad-chest").value.trim(),
+              length: row.querySelector(".sg-ad-length").value.trim(),
+              sleeve: row.querySelector(".sg-ad-sleeve").value.trim(),
+              fit: row.querySelector(".sg-ad-fit").value.trim(),
+            })),
           }),
         });
         toast("Settings saved");

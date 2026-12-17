@@ -63,6 +63,45 @@ def get_packaging_options(settings: dict[str, str]) -> list[dict]:
             pass
     return [dict(x) for x in DEFAULT_PACKAGING_OPTIONS]
 
+
+DEFAULT_LOOKBOOK_ITEMS = [
+    {"url": "/uploads/hero-editorial.jpg", "label": "01 · ALMATY ARCHIVE", "href": "/shop"},
+    {"url": "/uploads/travis-hoodie.jpg", "label": "02 · HEAVYWEIGHT FLEECE", "href": "/shop"},
+    {"url": "/uploads/drake-calendar.jpg", "label": "03 · PRINT & OBJECTS", "href": "/shop"},
+    {"url": "/uploads/kanye-tee.jpg", "label": "04 · SOUND & CULTURE", "href": "/shop"},
+]
+
+DEFAULT_SIZE_GUIDE_ROWS = [
+    {"size": "S", "chest": "58", "length": "69", "sleeve": "60", "fit": "165–173 / 55–65"},
+    {"size": "M", "chest": "61", "length": "72", "sleeve": "62", "fit": "172–180 / 65–75"},
+    {"size": "L", "chest": "64", "length": "75", "sleeve": "64", "fit": "178–186 / 75–88"},
+    {"size": "XL", "chest": "67", "length": "78", "sleeve": "66", "fit": "184–195 / 86–102"},
+]
+
+
+def get_lookbook_items(settings: dict[str, str]) -> list[dict]:
+    raw = settings.get("lookbook_items", "")
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list) and len(parsed) > 0:
+                return parsed
+        except Exception:
+            pass
+    return [dict(x) for x in DEFAULT_LOOKBOOK_ITEMS]
+
+
+def get_size_guide_rows(settings: dict[str, str]) -> list[dict]:
+    raw = settings.get("size_guide_rows", "")
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list) and len(parsed) > 0:
+                return parsed
+        except Exception:
+            pass
+    return [dict(x) for x in DEFAULT_SIZE_GUIDE_ROWS]
+
 PACKAGING_LABELS_RU = {
     "standard": "Стандартная упаковка",
     "bag": "Фирменный пакет BLANKO®",
@@ -437,6 +476,8 @@ def init_db() -> None:
             "bg_music_title": "BLANKO® — Late Night Slide",
             "bg_music_url": "/uploads/blanko-theme.mp3",
             "packaging_options": json.dumps(DEFAULT_PACKAGING_OPTIONS, ensure_ascii=False),
+            "lookbook_items": json.dumps(DEFAULT_LOOKBOOK_ITEMS, ensure_ascii=False),
+            "size_guide_rows": json.dumps(DEFAULT_SIZE_GUIDE_ROWS, ensure_ascii=False),
             "telegram_bot_token": os.environ.get("TELEGRAM_BOT_TOKEN", ""),
             "telegram_chat_id": os.environ.get("TELEGRAM_CHAT_ID", ""),
         }
@@ -936,6 +977,8 @@ class BlankoHandler(BaseHTTPRequestHandler):
                 }
                 public_settings["exchange_rate_kzt_per_usd"] = rate
                 public_settings["packaging_options"] = get_packaging_options(settings)
+                public_settings["lookbook_items"] = get_lookbook_items(settings)
+                public_settings["size_guide_rows"] = get_size_guide_rows(settings)
                 self.send_json(200, {
                     "settings": public_settings,
                     "categories": cats,
@@ -1744,7 +1787,7 @@ class BlankoHandler(BaseHTTPRequestHandler):
                     "courier_fee_kzt", "courier_negotiated", "default_language",
                     "hero_headline_ru", "hero_headline_en", "hero_subheadline_ru", "hero_subheadline_en",
                     "hero_image_url", "promo_banner_active", "promo_banner_ru", "promo_banner_kz", "promo_banner_en",
-                    "homepage_about_ru", "homepage_about_en", "featured_product_ids", "telegram_bot_token", "telegram_chat_id", "bg_music_enabled", "bg_music_title", "bg_music_url", "packaging_options",
+                    "homepage_about_ru", "homepage_about_en", "featured_product_ids", "telegram_bot_token", "telegram_chat_id", "bg_music_enabled", "bg_music_title", "bg_music_url", "packaging_options", "lookbook_items", "size_guide_rows",
                 }
                 for k, v in body.items():
                     if k in allowed_keys:
@@ -1805,8 +1848,8 @@ class BlankoHandler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if length <= 0 or length > 21_000_000:
-                self.send_json(400, {"error": "File too large (max 20MB)"})
+            if length <= 0 or length > 36_000_000:
+                self.send_json(400, {"error": "File too large (max 35MB)"})
                 return
             raw_body = self.rfile.read(length)
             header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8")
@@ -1816,8 +1859,8 @@ class BlankoHandler(BaseHTTPRequestHandler):
                 if not filename:
                     continue
                 ext = os.path.splitext(filename)[1].lower()
-                if ext not in (".jpg", ".jpeg", ".png", ".webp", ".mp3", ".wav", ".m4a", ".ogg"):
-                    self.send_json(400, {"error": "Allowed formats: JPG, PNG, WEBP, MP3, WAV, M4A, OGG"})
+                if ext not in (".jpg", ".jpeg", ".png", ".webp", ".mp4", ".webm", ".mov", ".mp3", ".wav", ".m4a", ".ogg"):
+                    self.send_json(400, {"error": "Allowed formats: JPG, PNG, WEBP, MP4, WEBM, MOV, MP3, WAV, M4A, OGG"})
                     return
                 safe_name = f"upload-{int(time.time())}-{secrets.token_hex(4)}{ext}"
                 out_path = os.path.join(UPLOADS_DIR, safe_name)
